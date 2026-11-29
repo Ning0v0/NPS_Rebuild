@@ -400,7 +400,9 @@
     $("#overview_cpu_bar").width("{{.data.cpu}}%")
     $("#overview_memory").text("{{.data.virtual_mem}}%")
     $("#overview_memory_bar").width("{{.data.virtual_mem}}%")
-    $.each( JSON.parse({{.data.load}}), function(i, value) { $("#overview_load").append('&emsp;' + value) });
+    try {
+        $.each(JSON.parse({{.data.load}} || "{}"), function(i, value) { $("#overview_load").append('&emsp;' + escapeHtml(value)) });
+    } catch (e) {}
     $("#overview_tcp").text("{{.data.tcp}}")
     $("#overview_udp").text("{{.data.udp}}")
     $("#overview_send").text(changeunit({{.data.io_send}}) + "/s")

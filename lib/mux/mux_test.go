@@ -3,6 +3,7 @@ package nps_mux
 import (
 	"bytes"
 	"io"
+	"math"
 	"net"
 	"sync"
 	"testing"
@@ -135,5 +136,16 @@ func TestSendWindowExpiredDeadlineReturnsImmediately(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("waitReceiveWindow hung instead of timing out immediately on expired deadline")
+	}
+}
+
+func TestWriteBandwidthZeroDurationNoInfAndWindowClamp(t *testing.T) {
+	wb := newWriteBandwidth()
+	wb.bufLength = 1024
+	wb.duration = 0
+	wb.calcBandWidth()
+	got := wb.Get()
+	if math.IsNaN(got) || math.IsInf(got, 0) || got != 0 {
+		t.Fatalf("expected 0 bandwidth on zero duration, got %v", got)
 	}
 }

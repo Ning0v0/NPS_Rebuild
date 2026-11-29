@@ -30,6 +30,7 @@ type TRPClient struct {
 	tunnel         *nps_mux.Mux
 	signal         *conn.Conn
 	stopCh         chan struct{}
+	closed         atomic.Bool
 	cnf            *config.Config
 	disconnectTime int
 	once           sync.Once
@@ -50,10 +51,7 @@ func NewRPClient(svraddr string, vKey string, bridgeConnType string, proxyUrl st
 	}
 }
 
-var (
-	nowStatus   atomic.Int32
-	closeClient atomic.Bool
-)
+var nowStatus atomic.Int32
 
 func GetNowStatus() int {
 	return int(nowStatus.Load())
@@ -61,21 +59,28 @@ func GetNowStatus() int {
 
 //start
 func (s *TRPClient) Start() {
-	closeClient.Store(false)
 retry:
-	if closeClient.Load() {
+	if s.closed.Load() {
 		return
 	}
 	nowStatus.Store(0)
 	c, err := NewConn(s.bridgeConnType, s.vKey, s.svrAddr, common.WORK_MAIN, s.proxyUrl)
 	if err != nil {
 		logs.Error("The connection server failed and will be reconnected in five seconds, error", err.Error())
-		time.Sleep(time.Second * 5)
+		select {
+		case <-s.stopCh:
+			return
+		case <-time.After(time.Second * 5):
+		}
 		goto retry
 	}
 	if c == nil {
 		logs.Error("Error data from server, and will be reconnected in five seconds")
-		time.Sleep(time.Second * 5)
+		select {
+		case <-s.stopCh:
+			return
+		case <-time.After(time.Second * 5):
+		}
 		goto retry
 	}
 	logs.Info("Successful connection with server %s", s.svrAddr)
@@ -146,25 +151,39 @@ func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
 	l, err := kcp.ServeConn(nil, 150, 3, localConn)
 	if err != nil {
 		logs.Error(err)
+		_ = localConn.Close()
 		return
 	}
+	defer l.Close()
+	acceptDone := make(chan struct{})
+	defer close(acceptDone)
+	go func() {
+		select {
+		case <-s.stopCh:
+			_ = l.Close()
+		case <-acceptDone:
+		}
+	}()
+	_ = l.SetDeadline(time.Now().Add(30 * time.Second))
 	logs.Trace("start local p2p udp listen, local address", localConn.LocalAddr().String())
 	for {
 		udpTunnel, err := l.AcceptKCP()
 		if err != nil {
 			logs.Error(err)
-			l.Close()
 			return
 		}
 		if udpTunnel.RemoteAddr().String() == string(remoteAddress) {
+			_ = l.SetDeadline(time.Time{})
 			conn.SetUdpSession(udpTunnel)
 			logs.Trace("successful connection with client ,address %s", udpTunnel.RemoteAddr().String())
-			//read link info from remote
-			conn.Accept(nps_mux.NewMux(udpTunnel, s.bridgeConnType, s.disconnectTime), func(c net.Conn) {
+			mux := nps_mux.NewMux(udpTunnel, s.bridgeConnType, s.disconnectTime)
+			defer mux.Close()
+			conn.Accept(mux, func(c net.Conn) {
 				go s.handleChan(c)
 			})
 			break
 		}
+		_ = udpTunnel.Close()
 	}
 }
 
@@ -308,7 +327,7 @@ func (s *TRPClient) Close() {
 }
 
 func (s *TRPClient) closing() {
-	closeClient.Store(true)
+	s.closed.Store(true)
 	nowStatus.Store(0)
 	close(s.stopCh)
 	s.mu.Lock()

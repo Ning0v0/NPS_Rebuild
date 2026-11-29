@@ -192,72 +192,86 @@ func (Self *receiveWindow) remainingSize(maxSize uint32, delta uint16) (n uint32
 }
 
 func (Self *receiveWindow) calcSize() {
-	// calculating maximum receive window size
 	if Self.count == 0 {
 		muxBw := Self.mux.bw.Get()
 		connBw := Self.bw.Get()
 		latency := math.Float64frombits(atomic.LoadUint64(&Self.mux.latency))
+		if math.IsNaN(latency) || math.IsInf(latency, 0) || latency < 0 {
+			latency = 0
+		}
 		var n uint32
-		if connBw > 0 && muxBw > 0 {
+		if connBw > 0 && muxBw > 0 && !math.IsInf(connBw, 0) && !math.IsInf(muxBw, 0) {
 			if connBw > muxBw {
 				connBw = muxBw
 				Self.bw.GrowRatio()
 			}
-			n = uint32(latency * (muxBw + connBw))
+			est := latency * (muxBw + connBw)
+			if est > float64(maximumWindowSize) {
+				n = maximumWindowSize
+			} else if est > 0 {
+				n = uint32(est)
+			}
 		}
 		if n < maximumSegmentSize*30 {
 			n = maximumSegmentSize * 30
 		}
-		if n < uint32(float64(maximumSegmentSize*3000)*latency) {
-			// latency gain
-			// if there are some latency more than 10ms will trigger this gain
-			// network pipeline need fill more data that we can measure the max bandwidth
-			n = uint32(float64(maximumSegmentSize*3000) * latency)
+		latGain := float64(maximumSegmentSize*3000) * latency
+		if latGain > float64(maximumWindowSize) {
+			latGain = float64(maximumWindowSize)
+		}
+		if latGain > float64(n) {
+			n = uint32(latGain)
 		}
 		for {
 			ptrs := atomic.LoadUint64(&Self.maxSizeDone)
 			size, read, wait := Self.unpack(ptrs)
+			if size == 0 {
+				size = maximumSegmentSize * 30
+			}
 			rem := Self.remainingSize(size, 0)
 			ra := float64(rem) / float64(size)
 			if ra > 0.8 {
-				// low fill window gain
-				// if receive window keep low fill, maybe pipeline fill the data, we need a gain
-				// less than 20% fill, gain will trigger
-				n = uint32(float64(n) * 1.5625 * ra * ra)
+				boosted := float64(n) * 1.5625 * ra * ra
+				if boosted > float64(maximumWindowSize) {
+					n = maximumWindowSize
+				} else {
+					n = uint32(boosted)
+				}
 			}
 			if n < size/2 {
 				n = size / 2
-				// half reduce
 			}
-			// set the minimal size
 			if n > 2*size {
 				if size == maximumSegmentSize*30 {
-					// we give more ratio when the initial window size, to reduce the time window grow up
 					if n > size*6 {
 						n = size * 6
 					}
 				} else {
 					n = 2 * size
-					// twice grow
 				}
 			}
 			if connBw > 0 && muxBw > 0 {
 				limit := uint32(maximumWindowSize * (connBw / (muxBw + connBw)))
+				if limit < maximumSegmentSize*30 {
+					limit = maximumSegmentSize * 30
+				}
 				if n > limit {
-					log.Println("window too large, calculated:", n, "limit:", limit, connBw, muxBw)
 					n = limit
 				}
 			}
-			// set the maximum size
+			if n < maximumSegmentSize*30 {
+				n = maximumSegmentSize * 30
+			}
+			if n > maximumWindowSize {
+				n = maximumWindowSize
+			}
 			if atomic.CompareAndSwapUint64(&Self.maxSizeDone, ptrs, Self.pack(n, read, wait)) {
-				// only change the maxSize
 				break
 			}
 		}
 		Self.count = -10
 	}
-	Self.count += 1
-	return
+	Self.count++
 }
 
 func (Self *receiveWindow) Write(buf []byte, l uint16, part bool, id int32) (err error) {
@@ -670,7 +684,12 @@ func (Self *writeBandwidth) endRead() {
 }
 
 func (Self *writeBandwidth) calcBandWidth() {
-	atomic.StoreUint64(&Self.writeBW, math.Float64bits(float64(Self.bufLength)/Self.duration))
+	if Self.duration > 0 {
+		bw := float64(Self.bufLength) / Self.duration
+		if !math.IsNaN(bw) && !math.IsInf(bw, 0) {
+			atomic.StoreUint64(&Self.writeBW, math.Float64bits(bw))
+		}
+	}
 	Self.bufLength = 0
 	Self.duration = 0
 }

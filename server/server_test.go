@@ -72,4 +72,20 @@ func TestGetTunnelDealClientDataAndDashboard(t *testing.T) {
 	if dash["inletFlowCount"] != 200 || dash["exportFlowCount"] != 400 {
 		t.Fatalf("unexpected flow totals in dashboard: in=%v out=%v", dash["inletFlowCount"], dash["exportFlowCount"])
 	}
+	if _, ok := dash["io_send"]; !ok {
+		t.Fatal("expected io_send key to always be present in dashboard data")
+	}
+	if _, ok := dash["io_recv"]; !ok {
+		t.Fatal("expected io_recv key to always be present in dashboard data")
+	}
+
+	// StartTask on an invalid port (port=0, tcp) must propagate AddTask error instead of setting Status=true
+	badTask := &file.Tunnel{Id: 99, Port: 0, Mode: "tcp", Status: false, Client: c, Target: &file.Target{TargetStr: "127.0.0.1:80"}}
+	_ = db.NewTask(badTask)
+	if err := StartTask(99); err == nil {
+		t.Fatal("expected StartTask to return error when AddTask fails")
+	}
+	if got, _ := db.GetTask(99); got.Status {
+		t.Fatal("expected task Status to remain false when StartTask fails")
+	}
 }

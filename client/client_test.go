@@ -94,3 +94,16 @@ func TestHealthCheckHTTPClosesBodyAndTracksFailures(t *testing.T) {
 		t.Fatalf("expected failure counter reset to 0 after recovery, got %d", failsAfter)
 	}
 }
+
+func TestTRPClientCloseIsolatedPerInstance(t *testing.T) {
+	c1 := NewRPClient("127.0.0.1:1", "vkey1", "tcp", "", nil, 10)
+	c2 := NewRPClient("127.0.0.1:1", "vkey2", "tcp", "", nil, 10)
+	c1.Close()
+	if !c1.closed.Load() {
+		t.Fatal("expected c1.closed to be true after Close")
+	}
+	if c2.closed.Load() {
+		t.Fatal("closing c1 must NOT close independent client c2")
+	}
+	c2.Close()
+}

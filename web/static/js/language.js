@@ -21,17 +21,21 @@
 	function setCookie (c_name, value, expiredays) {
 		var exdate = new Date();
 		exdate.setDate(exdate.getDate() + expiredays);
-		document.cookie = c_name + '=' + escape(value) + ((expiredays == null) ? '' : ';expires=' + exdate.toGMTString())+ '; path='+window.nps.web_base_url+'/;';
+		document.cookie = c_name + '=' + encodeURIComponent(value) + ((expiredays == null) ? '' : '; expires=' + exdate.toUTCString()) + '; path=' + window.nps.web_base_url + '/; SameSite=Lax';
 	}
 
 	function getCookie (c_name) {
 		if (document.cookie.length > 0) {
-			c_start = document.cookie.indexOf(c_name + '=');
+			var c_start = document.cookie.indexOf(c_name + '=');
 			if (c_start != -1) {
 				c_start = c_start + c_name.length + 1;
-				c_end = document.cookie.indexOf(';', c_start);
+				var c_end = document.cookie.indexOf(';', c_start);
 				if (c_end == -1) c_end = document.cookie.length;
-				return unescape(document.cookie.substring(c_start, c_end));
+				try {
+					return decodeURIComponent(document.cookie.substring(c_start, c_end));
+				} catch (e) {
+					return document.cookie.substring(c_start, c_end);
+				}
 			}
 		}
 		return null;
@@ -77,6 +81,9 @@
 	};
 
 	$.fn.setLang = function (dom) {
+		if (!languages['content']) {
+			return;
+		}
 		languages['current'] = $('#languagemenu').attr('lang');
 		if ( dom == '' ) {
 			$('#languagemenu span').text(' ' + languages['menu'][languages['current']]);
@@ -132,7 +139,8 @@ var chartdatas = {};
 var postsubmit;
 
 function langreply(langstr) {
-    var langobj = languages['content']['reply'][langstr.replace(/[\s,\.\?]*/g,"").toLowerCase()];
+    if (!languages['content'] || !languages['content']['reply']) return langstr;
+    var langobj = languages['content']['reply'][String(langstr || '').replace(/[\s,\.\?]*/g,"").toLowerCase()];
     if ($.type(langobj) == 'undefined') return langstr
     langobj = (langobj[languages['current']] || langobj[languages['default']] || langstr);
     return langobj
@@ -165,6 +173,10 @@ function submitform(action, url, postdata) {
 }
 
 function changeunit(limit) {
+    limit = Number(limit);
+    if (!isFinite(limit) || limit < 0) {
+        limit = 0;
+    }
     var size = "";
     if (limit < 0.1 * 1024) {
         size = limit.toFixed(2) + "B";

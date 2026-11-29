@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
@@ -196,8 +197,8 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 
 // StopServer stops a running task server by ID.
 func StopServer(id int) error {
-	if v, ok := RunList.Load(id); ok {
-		if svr, ok := v.(proxy.Service); ok {
+	if v, ok := RunList.LoadAndDelete(id); ok {
+		if svr, ok := v.(proxy.Service); ok && svr != nil {
 			if err := svr.Close(); err != nil {
 				return err
 			}
@@ -211,7 +212,6 @@ func StopServer(id int) error {
 			t.Status = false
 			_ = file.GetDb().UpdateTask(t)
 		}
-		RunList.Delete(id)
 		return nil
 	}
 	return errors.New("task is not running")
@@ -255,13 +255,18 @@ func AddTask(t *file.Tunnel) error {
 
 // StartTask starts a saved task by ID.
 func StartTask(id int) error {
-	if t, err := file.GetDb().GetTask(id); err != nil {
-		return err
-	} else {
-		_ = AddTask(t)
-		t.Status = true
-		_ = file.GetDb().UpdateTask(t)
+	if _, running := RunList.Load(id); running {
+		return nil
 	}
+	t, err := file.GetDb().GetTask(id)
+	if err != nil {
+		return err
+	}
+	if err := AddTask(t); err != nil {
+		return err
+	}
+	t.Status = true
+	_ = file.GetDb().UpdateTask(t)
 	return nil
 }
 
@@ -398,6 +403,46 @@ func DelClientConnect(clientId int) {
 	}
 }
 
+var (
+	netIOMu        sync.Mutex
+	lastIOAt       time.Time
+	lastBytesSent  uint64
+	lastBytesRecv  uint64
+	cachedSendRate uint64
+	cachedRecvRate uint64
+)
+
+func sampleNetIORates() (sendRate, recvRate uint64) {
+	netIOMu.Lock()
+	defer netIOMu.Unlock()
+	now := time.Now()
+	ioCounters, err := net.IOCounters(false)
+	if err != nil || len(ioCounters) == 0 {
+		return cachedSendRate, cachedRecvRate
+	}
+	curSent := ioCounters[0].BytesSent
+	curRecv := ioCounters[0].BytesRecv
+	if !lastIOAt.IsZero() {
+		dt := now.Sub(lastIOAt).Seconds()
+		if dt >= 0.2 {
+			if curSent >= lastBytesSent {
+				cachedSendRate = uint64(float64(curSent-lastBytesSent) / dt)
+			}
+			if curRecv >= lastBytesRecv {
+				cachedRecvRate = uint64(float64(curRecv-lastBytesRecv) / dt)
+			}
+			lastBytesSent = curSent
+			lastBytesRecv = curRecv
+			lastIOAt = now
+		}
+	} else {
+		lastBytesSent = curSent
+		lastBytesRecv = curRecv
+		lastIOAt = now
+	}
+	return cachedSendRate, cachedRecvRate
+}
+
 func GetDashboardData() map[string]interface{} {
 	data := make(map[string]interface{})
 	data["version"] = version.VERSION
@@ -460,7 +505,7 @@ func GetDashboardData() map[string]interface{} {
 	tcpCount := 0
 
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
-		tcpCount += int(value.(*file.Client).NowConn)
+		tcpCount += int(atomic.LoadInt32(&value.(*file.Client).NowConn))
 		return true
 	})
 	data["tcpCount"] = tcpCount
@@ -479,23 +524,21 @@ func GetDashboardData() map[string]interface{} {
 	} else {
 		data["cpu"] = float64(0)
 	}
+	data["swap_mem"] = float64(0)
 	if swap, err := mem.SwapMemory(); err == nil && swap != nil {
 		data["swap_mem"] = math.Round(swap.UsedPercent)
 	}
+	data["virtual_mem"] = float64(0)
 	if vir, err := mem.VirtualMemory(); err == nil && vir != nil {
 		data["virtual_mem"] = math.Round(vir.UsedPercent)
 	}
+	data["tcp"] = int64(0)
+	data["udp"] = int64(0)
 	conn, _ := net.ProtoCounters(nil)
-	io1, _ := net.IOCounters(false)
-	time.Sleep(time.Millisecond * 500)
-	io2, _ := net.IOCounters(false)
-	if len(io2) > 0 && len(io1) > 0 {
-		data["io_send"] = (io2[0].BytesSent - io1[0].BytesSent) * 2
-		data["io_recv"] = (io2[0].BytesRecv - io1[0].BytesRecv) * 2
-	}
 	for _, v := range conn {
 		data[v.Protocol] = v.Stats["CurrEstab"]
 	}
+	data["io_send"], data["io_recv"] = sampleNetIORates()
 	snapshots := tool.GetServerStatusSnapshots()
 	if len(snapshots) >= 10 {
 		fg := len(snapshots) / 10
@@ -529,7 +572,7 @@ func GetUserDashboardData(clientID int) map[string]interface{} {
 		} else if c.IsConnect {
 			data["clientOnlineCount"] = 1
 		}
-		data["tcpCount"] = int(c.NowConn)
+		data["tcpCount"] = int(atomic.LoadInt32(&c.NowConn))
 	}
 
 	var hostCount, tcp, udp, secret, socks5, p2p, httpCnt int
