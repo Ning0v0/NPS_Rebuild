@@ -1,10 +1,12 @@
 package common
 
 import (
-	beego "github.com/beego/beego/v2/server/web"
-	"github.com/beego/beego/v2/core/logs"
 	"net/http"
-	_ "net/http/pprof"
+	"net/http/pprof"
+	"time"
+
+	"github.com/beego/beego/v2/core/logs"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 func InitPProfFromFile() {
@@ -22,8 +24,22 @@ func InitPProfFromArg(arg string) {
 }
 
 func runPProf(ipPort string) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+
+	srv := &http.Server{
+		Addr:              ipPort,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() {
-		_ = http.ListenAndServe(ipPort, nil)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logs.Warn("pprof server stopped: %v", err)
+		}
 	}()
 	logs.Info("PProf debug listen on", ipPort)
 }

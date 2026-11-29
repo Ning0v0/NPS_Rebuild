@@ -156,23 +156,26 @@ func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn) {
 
 //验证失败，返回错误验证flag，并且关闭连接
 func (s *Bridge) verifyError(c *conn.Conn) {
-	c.Write([]byte(common.VERIFY_EER))
+	_, _ = c.Write([]byte(common.VERIFY_EER))
+	_ = c.Close()
 }
 
 func (s *Bridge) verifySuccess(c *conn.Conn) {
-	c.Write([]byte(common.VERIFY_SUCCESS))
+	_, _ = c.Write([]byte(common.VERIFY_SUCCESS))
 }
 
 func (s *Bridge) cliProcess(c *conn.Conn) {
+	c.SetReadDeadlineBySecond(10)
 	//read test flag
 	if _, err := c.GetShortContent(3); err != nil {
 		logs.Info("The client %s connect error", c.Conn.RemoteAddr(), err.Error())
+		_ = c.Close()
 		return
 	}
 	//version check
 	if b, err := c.GetShortLenContent(); err != nil || string(b) != version.GetVersion() {
 		logs.Info("The client %s version does not match", c.Conn.RemoteAddr())
-		c.Close()
+		_ = c.Close()
 		return
 	}
 	//version get
@@ -180,16 +183,16 @@ func (s *Bridge) cliProcess(c *conn.Conn) {
 	var err error
 	if vs, err = c.GetShortLenContent(); err != nil {
 		logs.Info("get client %s version error", err.Error())
-		c.Close()
+		_ = c.Close()
 		return
 	}
 	//write server version to client
-	c.Write([]byte(crypt.Md5(version.GetVersion())))
+	_, _ = c.Write([]byte(crypt.Md5(version.GetVersion())))
 	c.SetReadDeadlineBySecond(5)
 	var buf []byte
 	//get vKey from client
 	if buf, err = c.GetShortContent(32); err != nil {
-		c.Close()
+		_ = c.Close()
 		return
 	}
 	//verify
@@ -198,15 +201,14 @@ func (s *Bridge) cliProcess(c *conn.Conn) {
 		logs.Info("Current client connection validation error, close this client:", c.Conn.RemoteAddr())
 		s.verifyError(c)
 		return
-	} else {
-		s.verifySuccess(c)
 	}
+	s.verifySuccess(c)
 	if flag, err := c.ReadFlag(); err == nil {
 		s.typeDeal(flag, c, id, string(vs))
 	} else {
 		logs.Warn(err, flag)
+		_ = c.Close()
 	}
-	return
 }
 
 func (s *Bridge) DelClient(id int) {
@@ -383,9 +385,15 @@ func (s *Bridge) ping() {
 	}
 }
 
-//get config and add task from client config
+const maxConfigSessionItems = 100
+
+// get config and add task from client config
 func (s *Bridge) getConfig(c *conn.Conn, isPub bool, client *file.Client) {
 	var fail bool
+	var addedItems int
+	allowLocalProxy, _ := beego.AppConfig.Bool("allow_local_proxy")
+	allowMultiIP, _ := beego.AppConfig.Bool("allow_multi_ip")
+	adminUser := beego.AppConfig.DefaultString("web_username", "")
 loop:
 	for {
 		flag, err := c.ReadFlag()
@@ -404,44 +412,75 @@ loop:
 				}
 				file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 					v := value.(*file.Host)
-					if v.Client.Id == id {
+					if v.Client != nil && v.Client.Id == id {
 						str += v.Remark + common.CONN_DATA_SEQ
 					}
 					return true
 				})
 				file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 					v := value.(*file.Tunnel)
-					//if _, ok := s.runList[v.Id]; ok && v.Client.Id == id {
-					if _, ok := s.runList.Load(v.Id); ok && v.Client.Id == id {
+					if _, ok := s.runList.Load(v.Id); ok && v.Client != nil && v.Client.Id == id {
 						str += v.Remark + common.CONN_DATA_SEQ
 					}
 					return true
 				})
-				binary.Write(c, binary.LittleEndian, int32(len([]byte(str))))
-				binary.Write(c, binary.LittleEndian, []byte(str))
+				_ = binary.Write(c, binary.LittleEndian, int32(len([]byte(str))))
+				_ = binary.Write(c, binary.LittleEndian, []byte(str))
 			}
 		case common.NEW_CONF:
+			if !isPub {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
 			var err error
 			if client, err = c.GetConfigInfo(); err != nil {
 				fail = true
-				c.WriteAddFail()
+				_ = c.WriteAddFail()
 				break loop
-			} else {
-				if err = file.GetDb().NewClient(client); err != nil {
+			}
+			if client.WebUserName != "" && (client.WebUserName == adminUser || client.WebUserName == "user") {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
+			if client.WebPassword != "" {
+				hashed, hashErr := crypt.HashPassword(client.WebPassword)
+				if hashErr != nil {
 					fail = true
-					c.WriteAddFail()
+					_ = c.WriteAddFail()
 					break loop
 				}
-				c.WriteAddOk()
-				c.Write([]byte(client.VerifyKey))
-				s.Client.Store(client.Id, NewClient(nil, nil, nil, ""))
+				client.WebPassword = hashed
 			}
+			if err = file.GetDb().NewClient(client); err != nil {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
+			_ = c.WriteAddOk()
+			_, _ = c.Write([]byte(client.VerifyKey))
+			s.Client.Store(client.Id, NewClient(nil, nil, nil, ""))
 		case common.NEW_HOST:
+			if client == nil || addedItems >= maxConfigSessionItems {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
 			h, err := c.GetHostInfo()
 			if err != nil {
 				fail = true
-				c.WriteAddFail()
+				_ = c.WriteAddFail()
 				break loop
+			}
+			if h.Target == nil {
+				h.Target = new(file.Target)
+			}
+			// Never allow remote config clients to load arbitrary server-side TLS files or bypass allow_local_proxy.
+			h.CertFilePath = ""
+			h.KeyFilePath = ""
+			if !allowLocalProxy {
+				h.Target.LocalProxy = false
 			}
 			h.Client = client
 			if h.Location == "" {
@@ -450,83 +489,102 @@ loop:
 			if !client.HasHost(h) {
 				if file.GetDb().IsHostExist(h) {
 					fail = true
-					c.WriteAddFail()
+					_ = c.WriteAddFail()
 					break loop
-				} else {
-					file.GetDb().NewHost(h)
-					c.WriteAddOk()
 				}
+				_ = file.GetDb().NewHost(h)
+				addedItems++
+				_ = c.WriteAddOk()
 			} else {
-				c.WriteAddOk()
+				_ = c.WriteAddOk()
 			}
 		case common.NEW_TASK:
-			if t, err := c.GetTaskInfo(); err != nil {
+			if client == nil || addedItems >= maxConfigSessionItems {
 				fail = true
-				c.WriteAddFail()
+				_ = c.WriteAddFail()
 				break loop
-			} else {
-				ports := common.GetPorts(t.Ports)
-				targets := common.GetPorts(t.Target.TargetStr)
-				if len(ports) > 1 && (t.Mode == "tcp" || t.Mode == "udp") && (len(ports) != len(targets)) {
+			}
+			t, err := c.GetTaskInfo()
+			if err != nil {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
+			if t.Target == nil {
+				t.Target = new(file.Target)
+			}
+			if !allowLocalProxy {
+				t.Target.LocalProxy = false
+			}
+			if !allowMultiIP {
+				t.ServerIp = ""
+			}
+			ports := common.GetPorts(t.Ports)
+			targets := common.GetPorts(t.Target.TargetStr)
+			if len(ports) > 1 && (t.Mode == "tcp" || t.Mode == "udp") && (len(ports) != len(targets)) {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			} else if t.Mode == "secret" || t.Mode == "p2p" {
+				ports = append(ports, 0)
+			}
+			if len(ports) == 0 || addedItems+len(ports) > maxConfigSessionItems {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
+			for i := 0; i < len(ports); i++ {
+				if client.MaxTunnelNum != 0 && client.GetTunnelNum() >= client.MaxTunnelNum {
 					fail = true
-					c.WriteAddFail()
-					break loop
-				} else if t.Mode == "secret" || t.Mode == "p2p" {
-					ports = append(ports, 0)
-				}
-				if len(ports) == 0 {
-					fail = true
-					c.WriteAddFail()
+					_ = c.WriteAddFail()
 					break loop
 				}
-				for i := 0; i < len(ports); i++ {
-					tl := new(file.Tunnel)
-					tl.Mode = t.Mode
-					tl.Port = ports[i]
-					tl.ServerIp = t.ServerIp
-					if len(ports) == 1 {
-						tl.Target = t.Target
-						tl.Remark = t.Remark
+				tl := new(file.Tunnel)
+				tl.Mode = t.Mode
+				tl.Port = ports[i]
+				tl.ServerIp = t.ServerIp
+				if len(ports) == 1 {
+					tl.Target = t.Target
+					tl.Remark = t.Remark
+				} else {
+					tl.Remark = t.Remark + "_" + strconv.Itoa(tl.Port)
+					tl.Target = &file.Target{LocalProxy: t.Target.LocalProxy}
+					if t.TargetAddr != "" {
+						tl.Target.TargetStr = t.TargetAddr + ":" + strconv.Itoa(targets[i])
 					} else {
-						tl.Remark = t.Remark + "_" + strconv.Itoa(tl.Port)
-						tl.Target = new(file.Target)
-						if t.TargetAddr != "" {
-							tl.Target.TargetStr = t.TargetAddr + ":" + strconv.Itoa(targets[i])
-						} else {
-							tl.Target.TargetStr = strconv.Itoa(targets[i])
-						}
+						tl.Target.TargetStr = strconv.Itoa(targets[i])
 					}
-					tl.Id = int(file.GetDb().JsonDb.GetTaskId())
-					tl.Status = true
-					tl.Flow = new(file.Flow)
-					tl.NoStore = true
-					tl.Client = client
-					tl.Password = t.Password
-					tl.LocalPath = t.LocalPath
-					tl.StripPre = t.StripPre
-					tl.MultiAccount = t.MultiAccount
-					if !client.HasTunnel(tl) {
-						if err := file.GetDb().NewTask(tl); err != nil {
-							logs.Notice("Add task error ", err.Error())
-							fail = true
-							c.WriteAddFail()
-							break loop
-						}
-						if b := tool.TestServerPort(tl.Port, tl.Mode); !b && t.Mode != "secret" && t.Mode != "p2p" {
-							fail = true
-							c.WriteAddFail()
-							break loop
-						} else {
-							s.OpenTask <- tl
-						}
-					}
-					c.WriteAddOk()
 				}
+				tl.Id = int(file.GetDb().JsonDb.GetTaskId())
+				tl.Status = true
+				tl.Flow = new(file.Flow)
+				tl.NoStore = true
+				tl.Client = client
+				tl.Password = t.Password
+				tl.LocalPath = t.LocalPath
+				tl.StripPre = t.StripPre
+				tl.MultiAccount = t.MultiAccount
+				if !client.HasTunnel(tl) {
+					if err := file.GetDb().NewTask(tl); err != nil {
+						logs.Notice("Add task error ", err.Error())
+						fail = true
+						_ = c.WriteAddFail()
+						break loop
+					}
+					if b := tool.TestServerPort(tl.Port, tl.Mode); !b && t.Mode != "secret" && t.Mode != "p2p" {
+						fail = true
+						_ = c.WriteAddFail()
+						break loop
+					}
+					addedItems++
+					s.OpenTask <- tl
+				}
+				_ = c.WriteAddOk()
 			}
 		}
 	}
 	if fail && client != nil {
 		s.DelClient(client.Id)
 	}
-	c.Close()
+	_ = c.Close()
 }

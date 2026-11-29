@@ -49,6 +49,7 @@
             }
         },
         search: true,
+        escape: true,
         contentType: "application/x-www-form-urlencoded",
         striped: true, // 设置为true会有隔行变色效果
         showHeader: true,
@@ -65,14 +66,14 @@
         detailFormatter: function (index, row, element) {
             return '<b langtag="word-exportflow"></b>: ' + changeunit(row.Flow.ExportFlow) + '&emsp;'
                     + '<b langtag="word-inletflow"></b>: ' + changeunit(row.Flow.InletFlow) + '&emsp;'
-                    + '<b langtag="word-crypt"></b>: ' + row.Client.Cnf.Crypt + '&emsp;'
-                    + '<b langtag="word-compress"></b>: ' + row.Client.Cnf.Compress + '&emsp;'
-                    + '<b langtag="word-basicusername"></b>: ' + row.Client.Cnf.U + '&emsp;'
-                    + '<b langtag="word-basicpassword"></b>: ' + row.Client.Cnf.P + '&emsp;<br/><br>'
-                    + '<b langtag="word-httpscert"></b>: ' + row.CertFilePath + '&emsp;'
-                    + '<b langtag="word-httpskey"></b>: ' + row.KeyFilePath + '&emsp;<br/><br>'
-                    + '<b langtag="word-requestheader"></b>: ' + row.HeaderChange + '&emsp;<br/><br>'
-                    + '<b langtag="word-requesthost"></b>: ' + row.HostChange + '&emsp;'
+                    + '<b langtag="word-crypt"></b>: ' + escapeHtml(row.Client.Cnf.Crypt) + '&emsp;'
+                    + '<b langtag="word-compress"></b>: ' + escapeHtml(row.Client.Cnf.Compress) + '&emsp;'
+                    + '<b langtag="word-basicusername"></b>: ' + escapeHtml(row.Client.Cnf.U) + '&emsp;'
+                    + '<b langtag="word-basicpassword"></b>: ' + escapeHtml(row.Client.Cnf.P) + '&emsp;<br/><br>'
+                    + '<b langtag="word-httpscert"></b>: ' + escapeHtml(row.CertFilePath) + '&emsp;'
+                    + '<b langtag="word-httpskey"></b>: ' + escapeHtml(row.KeyFilePath) + '&emsp;<br/><br>'
+                    + '<b langtag="word-requestheader"></b>: ' + escapeHtml(row.HeaderChange) + '&emsp;<br/><br>'
+                    + '<b langtag="word-requesthost"></b>: ' + escapeHtml(row.HostChange) + '&emsp;'
         },
         //表格的列
         columns: [
@@ -109,7 +110,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    return '<span langtag="word-' +value+ '"></span>'
+                    return '<span langtag="word-' + escapeHtml(value) + '"></span>'
                 }
             },
             {
@@ -118,7 +119,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    return row.Target.TargetStr
+                    return escapeHtml(row.Target.TargetStr)
                 }
             },
             {
@@ -134,9 +135,9 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    hosturl = ((row.Scheme == 'http' ) ? 'http://' : 'https://') + row.Host + row.Location
+                    hosturl = safeHostUrl(row.Scheme, row.Host, row.Location)
                     if (row.Client.IsConnect) {
-                        return '<a href="' + hosturl + '" target="_blank"><span class="badge badge-primary" langtag="word-online"></span></a>'
+                        return '<a href="' + escapeHtml(hosturl) + '" target="_blank" rel="noopener noreferrer"><span class="badge badge-primary" langtag="word-online"></span></a>'
                     } else {
                         return '<span class="badge badge-badge" langtag="word-offline"></span>'
                     }

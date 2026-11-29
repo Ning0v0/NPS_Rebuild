@@ -265,10 +265,19 @@ auth_crypt_key = customkey1234567
 	}
 	db.JsonDb.Hosts.Store(h11.Id, h11)
 
-	// Verify login page template renders cleanly under Beego v2
+	// Verify login page template renders cleanly under Beego v2 and carries security headers
 	loginPageRR := doReq(http.MethodGet, "/login/index", nil, nil, nil)
 	if loginPageRR.Code != http.StatusOK || !strings.Contains(loginPageRR.Body.String(), "/login/verify") {
 		t.Fatalf("expected 200 on GET /login/index, got %d", loginPageRR.Code)
+	}
+	if loginPageRR.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing X-Content-Type-Options header")
+	}
+	if loginPageRR.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("missing X-Frame-Options header")
+	}
+	if loginPageRR.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("missing Content-Security-Policy header")
 	}
 
 	// Log in as alice (clientId=10)

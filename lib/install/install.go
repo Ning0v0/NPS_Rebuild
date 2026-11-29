@@ -1,6 +1,9 @@
 package install
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -188,15 +191,59 @@ func downloadLatest(bin string) string {
 	if resp.StatusCode != http.StatusOK {
 		log.Fatalf("unexpected download status: %s", resp.Status)
 	}
+	archiveBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := verifyReleaseChecksum(apiClient, version, filename, archiveBytes); err != nil {
+		log.Fatalf("release checksum verification failed: %v", err)
+	}
 	destDir, err := os.MkdirTemp("", "nps-update-*")
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := unpackit.Unpack(resp.Body, destDir); err != nil {
+	if err := unpackit.Unpack(bytes.NewReader(archiveBytes), destDir); err != nil {
 		_ = os.RemoveAll(destDir)
 		log.Fatal(err)
 	}
 	return destDir
+}
+
+func verifyReleaseChecksum(client *http.Client, version, filename string, data []byte) error {
+	checksumURL := fmt.Sprintf("https://github.com/Ning0v0/NPS_Rebuild/releases/download/%s/checksums.txt", version)
+	resp, err := client.Get(checksumURL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		log.Println("warning: checksums.txt not found for release", version)
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected checksums.txt status: %s", resp.Status)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	var expected string
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.TrimPrefix(fields[1], "*") == filename {
+			expected = strings.ToLower(fields[0])
+			break
+		}
+	}
+	if expected == "" {
+		return fmt.Errorf("checksum entry for %s not found in checksums.txt", filename)
+	}
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	if actual != expected {
+		return fmt.Errorf("sha256 mismatch for %s: got %s want %s", filename, actual, expected)
+	}
+	return nil
 }
 
 func copyStaticFile(srcPath, bin string) string {
@@ -206,11 +253,11 @@ func copyStaticFile(srcPath, bin string) string {
 		if err := CopyDir(filepath.Join(srcPath, "web", "views"), filepath.Join(path, "web", "views")); err != nil {
 			log.Fatalln(err)
 		}
-		chMod(filepath.Join(path, "web", "views"), 0766)
+		chMod(filepath.Join(path, "web", "views"), 0755)
 		if err := CopyDir(filepath.Join(srcPath, "web", "static"), filepath.Join(path, "web", "static")); err != nil {
 			log.Fatalln(err)
 		}
-		chMod(filepath.Join(path, "web", "static"), 0766)
+		chMod(filepath.Join(path, "web", "static"), 0755)
 	}
 	binPath, _ := filepath.Abs(os.Args[0])
 	if !common.IsWindows() {
@@ -256,7 +303,13 @@ func InstallNps() string {
 		if err := CopyDir(filepath.Join(common.GetAppPath(), "conf"), filepath.Join(path, "conf")); err != nil {
 			log.Fatalln(err)
 		}
-		chMod(filepath.Join(path, "conf"), 0766)
+		chMod(filepath.Join(path, "conf"), 0750)
+		_ = filepath.Walk(filepath.Join(path, "conf"), func(p string, info os.FileInfo, err error) error {
+			if err == nil && info != nil && !info.IsDir() {
+				chMod(p, 0600)
+			}
+			return nil
+		})
 	}
 	binPath := copyStaticFile(common.GetAppPath(), "nps")
 	log.Println("install ok!")
@@ -271,7 +324,7 @@ anywhere!`)
 nps.exe start|stop|restart|uninstall|update or nps-update.exe update
 now!`)
 	}
-	chMod(common.GetLogPath(), 0777)
+	chMod(common.GetLogPath(), 0640)
 	return binPath
 }
 func MkidrDirAll(path string, v ...string) {
@@ -310,7 +363,7 @@ func CopyDir(srcPath string, destPath string) error {
 			log.Println("copy file ::" + path + " to " + destNewPath)
 			copyFile(path, destNewPath)
 			if !common.IsWindows() {
-				chMod(destNewPath, 0766)
+				chMod(destNewPath, 0644)
 			}
 		}
 		return nil

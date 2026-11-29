@@ -41,3 +41,6 @@ jobs:
 
       - name: Run tests
         run: go test -race -timeout=2m ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+
+      - name: Vulnerability scan (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

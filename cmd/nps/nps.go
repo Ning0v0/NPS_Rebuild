@@ -223,4 +223,7 @@ func warnInsecureDefaults() {
 	if beego.AppConfig.DefaultString("public_vkey", "") == "123" {
 		logs.Warn("SECURITY WARNING: default public_vkey (123) is active in conf/nps.conf")
 	}
+	if beego.AppConfig.DefaultString("web_open_ssl", "") == "true" && beego.AppConfig.DefaultString("web_cert_file", "") == "conf/server.pem" {
+		logs.Warn("SECURITY WARNING: web_open_ssl is using the bundled development certificate conf/server.pem; replace it with your own certificate in production")
+	}
 }

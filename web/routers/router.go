@@ -3,9 +3,19 @@ package routers
 import (
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	beego "github.com/beego/beego/v2/server/web"
+	beecontext "github.com/beego/beego/v2/server/web/context"
 )
 
+func setSecurityHeaders(ctx *beecontext.Context) {
+	ctx.Output.Header("X-Content-Type-Options", "nosniff")
+	ctx.Output.Header("X-Frame-Options", "SAMEORIGIN")
+	ctx.Output.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+	ctx.Output.Header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+	ctx.Output.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'self'")
+}
+
 func Init() {
+	beego.InsertFilter("/*", beego.BeforeStatic, setSecurityHeaders, beego.WithReturnOnOutput(false))
 	web_base_url := beego.AppConfig.DefaultString("web_base_url", "")
 	if len(web_base_url) > 0 {
 		ns := beego.NewNamespace(web_base_url,

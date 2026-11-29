@@ -87,3 +87,14 @@ func GetConfigPath() string {
 	}
 	return path
 }
+
+// GetVkeyFilePath returns a private per-user path for storing the runtime npc vkey.
+func GetVkeyFilePath() string {
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		dir := filepath.Join(cfgDir, "nps")
+		if err := os.MkdirAll(dir, 0700); err == nil {
+			return filepath.Join(dir, "npc_vkey.txt")
+		}
+	}
+	return filepath.Join(GetTmpPath(), "npc_vkey.txt")
+}

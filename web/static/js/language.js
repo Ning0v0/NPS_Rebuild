@@ -184,3 +184,25 @@ function changeunit(limit) {
     }
     return size;
 }
+
+function escapeHtml(value) {
+    if (value === null || value === undefined) {
+        return '';
+    }
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function safeHostUrl(scheme, host, location) {
+    var proto = (scheme === 'http') ? 'http://' : 'https://';
+    var h = String(host || '').replace(/[\s"'<>\\]/g, '');
+    var loc = String(location || '/').replace(/[\s"'<>\\]/g, '');
+    if (loc && loc.charAt(0) !== '/') {
+        loc = '/' + loc;
+    }
+    return proto + h + loc;
+}

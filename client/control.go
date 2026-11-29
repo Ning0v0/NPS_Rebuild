@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -41,7 +40,7 @@ func GetTaskStatus(path string) {
 		log.Fatalln(err)
 	}
 	//read now vKey and write to server
-	if f, err := common.ReadAllFromFile(filepath.Join(common.GetTmpPath(), "npc_vkey.txt")); err != nil {
+	if f, err := common.ReadAllFromFile(common.GetVkeyFilePath()); err != nil {
 		log.Fatalln(err)
 	} else if _, err := c.Write([]byte(crypt.Md5(string(f)))); err != nil {
 		log.Fatalln(err)
@@ -133,7 +132,7 @@ re:
 		}
 		vkey = string(b)
 	}
-	_ = os.WriteFile(filepath.Join(common.GetTmpPath(), "npc_vkey.txt"), []byte(vkey), 0600)
+	_ = os.WriteFile(common.GetVkeyFilePath(), []byte(vkey), 0600)
 
 	//send hosts to server
 	for _, v := range cnf.Hosts {

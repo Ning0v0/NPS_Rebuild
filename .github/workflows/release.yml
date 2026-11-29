@@ -33,6 +33,7 @@ jobs:
         run: |
           chmod +x build.assets.sh
           BUILD_SDK=1 ./build.assets.sh
+          sha256sum *.tar.gz > checksums.txt
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
@@ -40,6 +41,7 @@ jobs:
         with:
           files: |
             *.tar.gz
+            checksums.txt
 
   build_docker:
     runs-on: ubuntu-latest

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -54,6 +56,8 @@ func (s *TunnelModeServer) Close() error {
 //web管理方式
 type WebServer struct {
 	BaseServer
+	mu      sync.Mutex
+	httpSrv *http.Server
 }
 
 //开始
@@ -99,12 +103,20 @@ func (s *WebServer) Start() error {
 		}
 		go beego.GlobalSessions.GC()
 		beego.BeeApp.Handlers.Init()
+		srv := &http.Server{
+			Handler:           beego.BeeApp.Handlers,
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+		s.mu.Lock()
+		s.httpSrv = srv
+		s.mu.Unlock()
 		if openSSL {
 			keyPath := beego.AppConfig.DefaultString("web_key_file", "")
 			certPath := beego.AppConfig.DefaultString("web_cert_file", "")
-			err = http.ServeTLS(l, beego.BeeApp.Handlers, certPath, keyPath)
+			err = srv.ServeTLS(l, certPath, keyPath)
 		} else {
-			err = http.Serve(l, beego.BeeApp.Handlers)
+			err = srv.Serve(l)
 		}
 	} else {
 		logs.Error(err)
@@ -113,6 +125,12 @@ func (s *WebServer) Start() error {
 }
 
 func (s *WebServer) Close() error {
+	s.mu.Lock()
+	srv := s.httpSrv
+	s.mu.Unlock()
+	if srv != nil {
+		return srv.Close()
+	}
 	return nil
 }
 
