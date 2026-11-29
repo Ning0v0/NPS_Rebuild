@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
@@ -73,6 +74,9 @@ func readSocksAddr(c net.Conn) (string, uint16, error) {
 		var domainLen uint8
 		if err := binary.Read(c, binary.BigEndian, &domainLen); err != nil {
 			return "", 0, err
+		}
+		if domainLen == 0 {
+			return "", 0, errors.New("empty domain name")
 		}
 		domain := make([]byte, domainLen)
 		if _, err := io.ReadFull(c, domain); err != nil {
@@ -144,11 +148,12 @@ func (s *Sock5ModeServer) sendReply(c net.Conn, rep uint8) {
 // do conn
 func (s *Sock5ModeServer) doConnect(c net.Conn, command uint8) {
 	host, port, err := readSocksAddr(c)
-	if err != nil {
+	if err != nil || port == 0 {
 		s.sendReply(c, addrTypeNotSupported)
 		_ = c.Close()
 		return
 	}
+	_ = c.SetDeadline(time.Time{})
 	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	ltype := common.CONN_TCP
 	if command == associateMethod {
@@ -183,6 +188,7 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 		s.sendReply(c, addrTypeNotSupported)
 		return
 	}
+	_ = c.SetDeadline(time.Time{})
 	logs.Trace("socks5 udp associate request %s:%d", host, port)
 
 	replyAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(s.task.ServerIp, "0"))
@@ -294,6 +300,7 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 
 // new conn
 func (s *Sock5ModeServer) handleConn(c net.Conn) {
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 	buf := make([]byte, 2)
 	if _, err := io.ReadFull(c, buf); err != nil {
 		logs.Warn("negotiation err", err)

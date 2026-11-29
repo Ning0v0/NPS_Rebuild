@@ -519,4 +519,51 @@ allow_ports = 20000-20010
 	if autoRR.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 on /index/checkuserauth, got %d", autoRR.Code)
 	}
+
+	// 7. Cross-site logout CSRF via Sec-Fetch-Site: cross-site is rejected
+	logoutRR := doReq(http.MethodGet, "/login/out", nil, cookies, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if logoutRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-site /login/out, got %d", logoutRR.Code)
+	}
+}
+
+func TestRegistrationRateLimitAndPasswordMaxLength(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_user_register = true
+`)
+
+	// Overlong password (>72 bytes) rejected cleanly
+	overRR := doReq(http.MethodPost, "/login/register", url.Values{
+		"username": {"longpassuser"},
+		"password": {strings.Repeat("a", 80)},
+	}, nil, nil)
+	if strings.Contains(overRR.Body.String(), `"status": 1`) || strings.Contains(overRR.Body.String(), `"status":1`) {
+		t.Fatalf("expected >72-byte password registration to fail: %s", overRR.Body.String())
+	}
+
+	// Rate limit kicks in after 5 attempts from same IP
+	var hit429 bool
+	for i := 0; i < 6; i++ {
+		rr := doReq(http.MethodPost, "/login/register", url.Values{
+			"username": {"reguser" + strconv.Itoa(i)},
+			"password": {"validpass123"},
+		}, nil, nil)
+		if rr.Code == http.StatusTooManyRequests {
+			hit429 = true
+			break
+		}
+	}
+	if !hit429 {
+		t.Fatal("expected HTTP 429 rate limit on repeated registrations from same IP")
+	}
+	file.GetDb().JsonDb.Clients.Range(func(_, v interface{}) bool {
+		if cl := v.(*file.Client); cl.Rate != nil {
+			cl.Rate.Stop()
+		}
+		return true
+	})
 }

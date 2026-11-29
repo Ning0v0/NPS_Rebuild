@@ -88,9 +88,13 @@ var errAdd = errors.New("The server returned an error, which port or host may ha
 func StartFromFile(path string) {
 	first := true
 	cnf, err := config.NewConfig(path)
-	if err != nil || cnf.CommonConfig == nil {
-		logs.Error("Config file %s loading error %s", path, err.Error())
-		os.Exit(0)
+	if err != nil {
+		logs.Error("Config file %s loading error: %v", path, err)
+		os.Exit(1)
+	}
+	if cnf.CommonConfig == nil {
+		logs.Error("Config file %s missing [common] section", path)
+		os.Exit(1)
 	}
 	logs.Info("Loading configuration file %s successfully", path)
 
@@ -110,7 +114,11 @@ re:
 		goto re
 	}
 	var isPub bool
-	binary.Read(c, binary.LittleEndian, &isPub)
+	if err := binary.Read(c, binary.LittleEndian, &isPub); err != nil {
+		_ = c.Close()
+		logs.Error(err)
+		goto re
+	}
 
 	// get tmp password
 	var b []byte
@@ -118,15 +126,18 @@ re:
 	if isPub {
 		// send global configuration to server and get status of config setting
 		if _, err := c.SendInfo(cnf.CommonConfig.Client, common.NEW_CONF); err != nil {
+			_ = c.Close()
 			logs.Error(err)
 			goto re
 		}
 		if !c.GetAddStatus() {
+			_ = c.Close()
 			logs.Error("the web_user may have been occupied!")
 			goto re
 		}
 
 		if b, err = c.GetShortContent(16); err != nil {
+			_ = c.Close()
 			logs.Error(err)
 			goto re
 		}
@@ -137,10 +148,12 @@ re:
 	//send hosts to server
 	for _, v := range cnf.Hosts {
 		if _, err := c.SendInfo(v, common.NEW_HOST); err != nil {
+			_ = c.Close()
 			logs.Error(err)
 			goto re
 		}
 		if !c.GetAddStatus() {
+			_ = c.Close()
 			logs.Error(errAdd, v.Host)
 			goto re
 		}
@@ -149,10 +162,12 @@ re:
 	//send  task to server
 	for _, v := range cnf.Tasks {
 		if _, err := c.SendInfo(v, common.NEW_TASK); err != nil {
+			_ = c.Close()
 			logs.Error(err)
 			goto re
 		}
 		if !c.GetAddStatus() {
+			_ = c.Close()
 			logs.Error(errAdd, v.Ports, v.Remark)
 			goto re
 		}
@@ -167,11 +182,11 @@ re:
 		go StartLocalServer(v, cnf.CommonConfig)
 	}
 
-	c.Close()
+	_ = c.Close()
 	if cnf.CommonConfig.Client.WebUserName == "" || cnf.CommonConfig.Client.WebPassword == "" {
-		logs.Notice("web access login username:user password:%s", vkey)
+		logs.Notice("web access login username:user (password configured via vkey)")
 	} else {
-		logs.Notice("web access login username:%s password:%s", cnf.CommonConfig.Client.WebUserName, cnf.CommonConfig.Client.WebPassword)
+		logs.Notice("web access login username:%s (password configured)", cnf.CommonConfig.Client.WebUserName)
 	}
 	NewRPClient(cnf.CommonConfig.Server, vkey, cnf.CommonConfig.Tp, cnf.CommonConfig.ProxyUrl, cnf, cnf.CommonConfig.DisconnectTime).Start()
 	CloseLocalServer()

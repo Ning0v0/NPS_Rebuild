@@ -215,25 +215,38 @@ func InIntArr(arr []int, val int) bool {
 	return false
 }
 
-//format ports str to a int array
+// GetPorts parses comma-separated ports and ranges into a deduplicated slice (bounded to valid ports 1..65535).
 func GetPorts(p string) []int {
 	var ps []int
-	arr := strings.Split(p, ",")
-	for _, v := range arr {
+	seen := make(map[int]struct{})
+	for _, raw := range strings.Split(p, ",") {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
 		fw := strings.Split(v, "-")
 		if len(fw) == 2 {
-			if IsPort(fw[0]) && IsPort(fw[1]) {
-				start, _ := strconv.Atoi(fw[0])
-				end, _ := strconv.Atoi(fw[1])
-				for i := start; i <= end; i++ {
-					ps = append(ps, i)
+			startStr := strings.TrimSpace(fw[0])
+			endStr := strings.TrimSpace(fw[1])
+			if IsPort(startStr) && IsPort(endStr) {
+				start, _ := strconv.Atoi(startStr)
+				end, _ := strconv.Atoi(endStr)
+				if start > end {
+					continue
 				}
-			} else {
-				continue
+				for i := start; i <= end; i++ {
+					if _, dup := seen[i]; !dup {
+						seen[i] = struct{}{}
+						ps = append(ps, i)
+					}
+				}
 			}
 		} else if IsPort(v) {
-			p, _ := strconv.Atoi(v)
-			ps = append(ps, p)
+			port, _ := strconv.Atoi(v)
+			if _, dup := seen[port]; !dup {
+				seen[port] = struct{}{}
+				ps = append(ps, port)
+			}
 		}
 	}
 	return ps
@@ -426,17 +439,23 @@ func GetExternalIp() string {
 		return externalIp
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("http://myexternalip.com/raw")
-	if err != nil {
-		return ""
+	for _, endpoint := range []string{"https://api.ipify.org", "https://icanhazip.com"} {
+		resp, err := client.Get(endpoint)
+		if err != nil {
+			continue
+		}
+		content, readErr := io.ReadAll(io.LimitReader(resp.Body, 128))
+		_ = resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		candidate := strings.TrimSpace(string(content))
+		if net.ParseIP(candidate) != nil {
+			externalIp = candidate
+			return externalIp
+		}
 	}
-	defer resp.Body.Close()
-	content, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return ""
-	}
-	externalIp = strings.TrimSpace(string(content))
-	return externalIp
+	return ""
 }
 
 func GetIntranetIp() (error, string) {

@@ -354,14 +354,27 @@ func CopyDir(srcPath string, destPath string) error {
 			return e
 		}
 	}
+	cleanDestRoot := filepath.Clean(destPath)
 	err := filepath.Walk(srcPath, func(path string, f os.FileInfo, err error) error {
 		if f == nil {
 			return err
 		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return nil // never follow symlinks from extracted archives
+		}
 		if !f.IsDir() {
-			destNewPath := strings.Replace(path, srcPath, destPath, -1)
+			rel, relErr := filepath.Rel(srcPath, path)
+			if relErr != nil {
+				return relErr
+			}
+			destNewPath := filepath.Clean(filepath.Join(cleanDestRoot, rel))
+			if !strings.HasPrefix(destNewPath, cleanDestRoot+string(filepath.Separator)) {
+				return fmt.Errorf("unsafe path traversal detected: %s", rel)
+			}
 			log.Println("copy file ::" + path + " to " + destNewPath)
-			copyFile(path, destNewPath)
+			if _, copyErr := copyFile(path, destNewPath); copyErr != nil {
+				return copyErr
+			}
 			if !common.IsWindows() {
 				chMod(destNewPath, 0644)
 			}
@@ -371,31 +384,15 @@ func CopyDir(srcPath string, destPath string) error {
 	return err
 }
 
-//生成目录并拷贝文件
+// copyFile creates parent directories with 0755 and copies src to dest.
 func copyFile(src, dest string) (w int64, err error) {
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return
 	}
 	defer srcFile.Close()
-	//分割path目录
-	destSplitPathDirs := strings.Split(dest, string(filepath.Separator))
-
-	//检测时候存在目录
-	destSplitPath := ""
-	for index, dir := range destSplitPathDirs {
-		if index < len(destSplitPathDirs)-1 {
-			destSplitPath = destSplitPath + dir + string(filepath.Separator)
-			b, _ := pathExists(destSplitPath)
-			if b == false {
-				log.Println("mkdir:" + destSplitPath)
-				//创建目录
-				err := os.Mkdir(destSplitPath, os.ModePerm)
-				if err != nil {
-					log.Fatalln(err)
-				}
-			}
-		}
+	if err = os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		return 0, err
 	}
 	dstFile, err := os.Create(dest)
 	if err != nil {

@@ -21,7 +21,7 @@ func TestIsPortAndGetPorts(t *testing.T) {
 	if IsPort("0") || IsPort("-1") || IsPort("65536") || IsPort("abc") {
 		t.Fatal("expected invalid ports to fail")
 	}
-	got := GetPorts("80,443,8000-8002,65536")
+	got := GetPorts("80,443,8000-8002,65536,80,8000-8002,9000-8000")
 	want := []int{80, 443, 8000, 8001, 8002}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("GetPorts = %v, want %v", got, want)

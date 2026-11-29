@@ -3,6 +3,7 @@ package controllers
 import (
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,9 +18,17 @@ type LoginController struct {
 	beego.Controller
 }
 
+const (
+	maxTrackedLoginIPs   = 10000
+	maxRegisterPerIPHour = 5
+	maxRegisteredClients = 5000
+)
+
 var (
-	ipRecordMu sync.Mutex
-	ipRecord   = make(map[string]*record)
+	ipRecordMu     sync.Mutex
+	ipRecord       = make(map[string]*record)
+	registerRecMu  sync.Mutex
+	registerRecord = make(map[string]*record)
 )
 
 type record struct {
@@ -152,7 +161,7 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 		if vv, ok := ipRecord[ip]; ok {
 			vv.lastLoginTime = now
 			vv.hasLoginFailTimes++
-		} else {
+		} else if len(ipRecord) < maxTrackedLoginIPs {
 			ipRecord[ip] = &record{
 				hasLoginFailTimes: 1,
 				lastLoginTime:     now,
@@ -163,6 +172,29 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	return false
 }
 
+func allowRegisterForIP(ip string, now time.Time) bool {
+	registerRecMu.Lock()
+	defer registerRecMu.Unlock()
+	for k, v := range registerRecord {
+		if now.Sub(v.lastLoginTime) >= time.Hour {
+			delete(registerRecord, k)
+		}
+	}
+	if vv, ok := registerRecord[ip]; ok {
+		if vv.hasLoginFailTimes >= maxRegisterPerIPHour {
+			return false
+		}
+		vv.hasLoginFailTimes++
+		vv.lastLoginTime = now
+		return true
+	}
+	if len(registerRecord) >= maxTrackedLoginIPs {
+		return false
+	}
+	registerRecord[ip] = &record{hasLoginFailTimes: 1, lastLoginTime: now}
+	return true
+}
+
 func (self *LoginController) Register() {
 	if self.Ctx.Request.Method == http.MethodGet {
 		self.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
@@ -171,20 +203,33 @@ func (self *LoginController) Register() {
 	}
 	if b, err := beego.AppConfig.Bool("allow_user_register"); err != nil || !b {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "register is not allow"}
-		self.ServeJSON()
+		_ = self.ServeJSON()
+		return
+	}
+	ip := clientRemoteIP(self.Ctx.Request.RemoteAddr)
+	if !allowRegisterForIP(ip, time.Now()) {
+		self.Ctx.Output.SetStatus(http.StatusTooManyRequests)
+		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "too many registration attempts, please try again later"}
+		_ = self.ServeJSON()
+		return
+	}
+	if common.GeSynctMapLen(&file.GetDb().JsonDb.Clients) >= maxRegisteredClients {
+		self.Ctx.Output.SetStatus(http.StatusForbidden)
+		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "client capacity limit reached"}
+		_ = self.ServeJSON()
 		return
 	}
 	username := self.GetString("username")
 	password := self.GetString("password")
 	if username == "" || password == "" || len(username) > 64 || len(password) > 72 || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "please check your input"}
-		self.ServeJSON()
+		_ = self.ServeJSON()
 		return
 	}
 	hashed, err := crypt.HashPassword(password)
 	if err != nil {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "register failed"}
-		self.ServeJSON()
+		_ = self.ServeJSON()
 		return
 	}
 	t := &file.Client{
@@ -200,11 +245,18 @@ func (self *LoginController) Register() {
 	} else {
 		self.Data["json"] = map[string]interface{}{"status": 1, "msg": "register success"}
 	}
-	self.ServeJSON()
+	_ = self.ServeJSON()
 }
 
 func (self *LoginController) Out() {
-	self.DestroySession()
+	// Block cross-site GET logout CSRF via Fetch Metadata header when present.
+	if fetchSite := strings.ToLower(self.Ctx.Input.Header("Sec-Fetch-Site")); fetchSite == "cross-site" {
+		self.Ctx.Output.SetStatus(http.StatusForbidden)
+		_ = self.Ctx.Output.Body([]byte("forbidden"))
+		self.StopRun()
+		return
+	}
+	_ = self.DestroySession()
 	self.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)
 }
 

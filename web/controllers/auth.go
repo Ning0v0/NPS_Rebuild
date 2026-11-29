@@ -3,13 +3,46 @@ package controllers
 import (
 	"encoding/hex"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	beego "github.com/beego/beego/v2/server/web"
 )
 
-const defaultAuthCryptKey = "1234567812345678"
+const (
+	defaultAuthCryptKey  = "1234567812345678"
+	maxAuthKeyReqPerMin  = 30
+	maxTrackedAuthKeyIPs = 10000
+)
+
+var (
+	authKeyRateMu  sync.Mutex
+	authKeyRateMap = make(map[string]*record)
+)
+
+func allowAuthKeyRequest(ip string, now time.Time) bool {
+	authKeyRateMu.Lock()
+	defer authKeyRateMu.Unlock()
+	for k, v := range authKeyRateMap {
+		if now.Sub(v.lastLoginTime) >= time.Minute {
+			delete(authKeyRateMap, k)
+		}
+	}
+	if rec, ok := authKeyRateMap[ip]; ok {
+		if rec.hasLoginFailTimes >= maxAuthKeyReqPerMin {
+			return false
+		}
+		rec.hasLoginFailTimes++
+		rec.lastLoginTime = now
+		return true
+	}
+	if len(authKeyRateMap) >= maxTrackedAuthKeyIPs {
+		return false
+	}
+	authKeyRateMap[ip] = &record{hasLoginFailTimes: 1, lastLoginTime: now}
+	return true
+}
 
 type AuthController struct {
 	beego.Controller
@@ -19,10 +52,15 @@ func (s *AuthController) GetAuthKey() {
 	m := make(map[string]interface{})
 	defer func() {
 		s.Data["json"] = m
-		s.ServeJSON()
+		_ = s.ServeJSON()
 	}()
 	if s.Ctx.Request.Method != http.MethodPost {
 		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		m["status"] = 0
+		return
+	}
+	if !allowAuthKeyRequest(clientRemoteIP(s.Ctx.Request.RemoteAddr), time.Now()) {
+		s.Ctx.Output.SetStatus(http.StatusTooManyRequests)
 		m["status"] = 0
 		return
 	}
@@ -46,5 +84,5 @@ func (s *AuthController) GetTime() {
 	m := make(map[string]interface{})
 	m["time"] = time.Now().Unix()
 	s.Data["json"] = m
-	s.ServeJSON()
+	_ = s.ServeJSON()
 }
