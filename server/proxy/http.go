@@ -1,17 +1,19 @@
 package proxy
 
 import (
-	"bufio"
+	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"os"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/cache"
@@ -22,21 +24,33 @@ import (
 	"github.com/beego/beego/v2/core/logs"
 )
 
+const (
+	maxCacheBodyBytes = 2 << 20 // 2 MB per cached HTTP response
+	defaultCacheTTL   = 60 * time.Second
+)
+
+type cachedHTTPResponse struct {
+	statusCode int
+	header     http.Header
+	body       []byte
+}
+
 type httpServer struct {
 	BaseServer
 	httpPort      int
 	httpsPort     int
 	httpServer    *http.Server
-	httpsServer   *http.Server
+	httpsServer   *HttpsServer
 	httpsListener net.Listener
 	useCache      bool
 	addOrigin     bool
 	cache         *cache.Cache
 	cacheLen      int
+	mu            sync.Mutex
 }
 
 func NewHttp(bridge *bridge.Bridge, c *file.Tunnel, httpPort, httpsPort int, useCache bool, cacheLen int, addOrigin bool) *httpServer {
-	httpServer := &httpServer{
+	s := &httpServer{
 		BaseServer: BaseServer{
 			task:   c,
 			bridge: bridge,
@@ -49,9 +63,9 @@ func NewHttp(bridge *bridge.Bridge, c *file.Tunnel, httpPort, httpsPort int, use
 		addOrigin: addOrigin,
 	}
 	if useCache {
-		httpServer.cache = cache.New(cacheLen)
+		s.cache = cache.New(cacheLen)
 	}
-	return httpServer
+	return s
 }
 
 func (s *httpServer) Start() error {
@@ -60,217 +74,265 @@ func (s *httpServer) Start() error {
 		s.errorContent = []byte("nps 404")
 	}
 	if s.httpPort > 0 {
-		s.httpServer = s.NewServer(s.httpPort, "http")
+		srv := s.NewServer(s.httpPort, "http")
+		s.mu.Lock()
+		s.httpServer = srv
+		s.mu.Unlock()
 		go func() {
 			l, err := connection.GetHttpListener()
 			if err != nil {
-				logs.Error(err)
-				os.Exit(0)
+				logs.Error("start http listener error:", err)
+				return
 			}
-			err = s.httpServer.Serve(l)
-			if err != nil {
-				logs.Error(err)
-				os.Exit(0)
+			if err = srv.Serve(l); err != nil && err != http.ErrServerClosed {
+				logs.Error("http proxy server stopped:", err)
 			}
 		}()
 	}
 	if s.httpsPort > 0 {
-		s.httpsServer = s.NewServer(s.httpsPort, "https")
 		go func() {
-			s.httpsListener, err = connection.GetHttpsListener()
+			l, err := connection.GetHttpsListener()
 			if err != nil {
-				logs.Error(err)
-				os.Exit(0)
+				logs.Error("start https listener error:", err)
+				return
 			}
-			logs.Error(NewHttpsServer(s.httpsListener, s.bridge, s.useCache, s.cacheLen).Start())
+			hs := NewHttpsServer(l, s.bridge, s.useCache, s.cacheLen)
+			hs.addOrigin = s.addOrigin
+			hs.errorContent = s.errorContent
+			s.mu.Lock()
+			s.httpsListener = l
+			s.httpsServer = hs
+			s.mu.Unlock()
+			if err := hs.Start(); err != nil && err != http.ErrServerClosed {
+				logs.Error("https proxy server stopped:", err)
+			}
 		}()
 	}
 	return nil
 }
 
 func (s *httpServer) Close() error {
-	if s.httpsListener != nil {
-		s.httpsListener.Close()
+	s.mu.Lock()
+	httpSrv := s.httpServer
+	httpsSrv := s.httpsServer
+	httpsL := s.httpsListener
+	s.mu.Unlock()
+
+	if httpsSrv != nil {
+		_ = httpsSrv.Close()
 	}
-	if s.httpsServer != nil {
-		s.httpsServer.Close()
+	if httpsL != nil {
+		_ = httpsL.Close()
 	}
-	if s.httpServer != nil {
-		s.httpServer.Close()
+	if httpSrv != nil {
+		_ = httpSrv.Close()
 	}
 	return nil
 }
 
-func (s *httpServer) handleTunneling(w http.ResponseWriter, r *http.Request) {
-	hijacker, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "Hijacking not supported", http.StatusInternalServerError)
-		return
+func (s *httpServer) writeErrorPage(w http.ResponseWriter, statusCode int) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(statusCode)
+	if len(s.errorContent) > 0 {
+		_, _ = w.Write(s.errorContent)
+	} else {
+		_, _ = w.Write([]byte("nps 404"))
 	}
-	c, _, err := hijacker.Hijack()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	s.handleHttp(conn.NewConn(c), r)
 }
 
-func (s *httpServer) handleHttp(c *conn.Conn, r *http.Request) {
-	var (
-		host       *file.Host
-		target     net.Conn
-		err        error
-		connClient io.ReadWriteCloser
-		scheme     = r.URL.Scheme
-		lk         *conn.Link
-		targetAddr string
-		lenConn    *conn.LenConn
-		isReset    bool
-		wg         sync.WaitGroup
-	)
-	defer func() {
-		if connClient != nil {
-			connClient.Close()
-		} else {
-			s.writeConnFail(c.Conn)
-		}
-		c.Close()
-	}()
-reset:
-	if isReset {
-		host.Client.AddConn()
+func canUseCache(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
 	}
-	if host, err = file.GetDb().GetInfoByHost(r.Host, r); err != nil {
-		logs.Notice("the url %s %s %s can't be parsed!", r.URL.Scheme, r.Host, r.RequestURI)
+	if r.Header.Get("Authorization") != "" || r.Header.Get("Upgrade") != "" || r.Header.Get("Range") != "" {
+		return false
+	}
+	return true
+}
+
+func isCacheableResponse(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	if resp.Header.Get("Set-Cookie") != "" {
+		return false
+	}
+	cc := strings.ToLower(resp.Header.Get("Cache-Control"))
+	if strings.Contains(cc, "no-store") || strings.Contains(cc, "private") || strings.Contains(cc, "no-cache") {
+		return false
+	}
+	if resp.ContentLength > maxCacheBodyBytes {
+		return false
+	}
+	return true
+}
+
+func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, scheme string) {
+	r.URL.Scheme = scheme
+	if r.RequestURI == "" {
+		r.RequestURI = r.URL.RequestURI()
+	}
+
+	host, err := file.GetDb().GetInfoByHost(r.Host, r)
+	if err != nil {
+		logs.Notice("the url %s %s %s can't be parsed!", scheme, r.Host, r.RequestURI)
+		s.writeErrorPage(w, http.StatusNotFound)
 		return
 	}
 	if err := s.CheckFlowAndConnNum(host.Client); err != nil {
-		logs.Warn("client id %d, host id %d, error %s, when https connection", host.Client.Id, host.Id, err.Error())
+		logs.Warn("client id %d, host id %d, error %s, when %s connection", host.Client.Id, host.Id, err.Error(), scheme)
+		http.Error(w, "service unavailable", http.StatusTooManyRequests)
 		return
 	}
-	if !isReset {
-		defer host.Client.AddConn()
-	}
-	if err = s.auth(r, c, host.Client.Cnf.U, host.Client.Cnf.P); err != nil {
-		logs.Warn("auth error", err, r.RemoteAddr)
-		return
-	}
-	if targetAddr, err = host.Target.GetRandomTarget(); err != nil {
-		logs.Warn(err.Error())
-		return
-	}
-	lk = conn.NewLink("http", targetAddr, host.Client.Cnf.Crypt, host.Client.Cnf.Compress, r.RemoteAddr, host.Target.LocalProxy)
-	if target, err = s.bridge.SendLinkInfo(host.Client.Id, lk, nil); err != nil {
-		logs.Notice("connect to target %s error %s", lk.Host, err)
-		return
-	}
-	connClient = conn.GetConn(target, lk.Crypt, lk.Compress, host.Client.Rate, true)
+	defer host.Client.AddConn()
 
-	//read from inc-client
-	wg.Add(1)
-	go func() {
-		isReset = false
-		defer connClient.Close()
-		defer func() {
-			wg.Done()
-			if !isReset {
-				c.Close()
-			}
-		}()
-		for {
-			if resp, err := http.ReadResponse(bufio.NewReader(connClient), r); err != nil || resp == nil || r == nil {
-				// if there got broken pipe, http.ReadResponse will get a nil
-				return
-			} else {
-				//if the cache is start and the response is in the extension,store the response to the cache list
-				if s.useCache && r.URL != nil && strings.Contains(r.URL.Path, ".") {
-					b, err := httputil.DumpResponse(resp, true)
-					if err != nil {
-						return
-					}
-					c.Write(b)
-					host.Flow.Add(0, int64(len(b)))
-					s.cache.Add(filepath.Join(host.Host, r.URL.Path), b)
-				} else {
-					lenConn := conn.NewLenConn(c)
-					if err := resp.Write(lenConn); err != nil {
-						logs.Error(err)
-						return
-					}
-					host.Flow.Add(0, int64(lenConn.Len))
-				}
-			}
+	if host.Client.Cnf != nil && host.Client.Cnf.U != "" && host.Client.Cnf.P != "" {
+		if !common.CheckAuth(r, host.Client.Cnf.U, host.Client.Cnf.P) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="easyProxy"`)
+			http.Error(w, "401 Unauthorized", http.StatusUnauthorized)
+			return
 		}
-	}()
+	}
 
-	for {
-		//if the cache start and the request is in the cache list, return the cache
-		if s.useCache {
-			if v, ok := s.cache.Get(filepath.Join(host.Host, r.URL.Path)); ok {
-				n, err := c.Write(v.([]byte))
-				if err != nil {
-					break
+	cacheKey := ""
+	if s.useCache && s.cache != nil && canUseCache(r) {
+		cacheKey = scheme + "|" + host.Host + "|" + r.URL.RequestURI()
+		if v, ok := s.cache.Get(cacheKey); ok {
+			cached := v.(*cachedHTTPResponse)
+			for k, vals := range cached.header {
+				for _, val := range vals {
+					w.Header().Add(k, val)
 				}
-				logs.Trace("%s request, method %s, host %s, url %s, remote address %s, return cache", r.URL.Scheme, r.Method, r.Host, r.URL.Path, c.RemoteAddr().String())
+			}
+			w.WriteHeader(cached.statusCode)
+			if r.Method != http.MethodHead {
+				n, _ := w.Write(cached.body)
 				host.Flow.Add(0, int64(n))
-				//if return cache and does not create a new conn with client and Connection is not set or close, close the connection.
-				if strings.ToLower(r.Header.Get("Connection")) == "close" || strings.ToLower(r.Header.Get("Connection")) == "" {
-					break
-				}
-				goto readReq
 			}
-		}
-
-		//change the host and header and set proxy setting
-		common.ChangeHostAndHeader(r, host.HostChange, host.HeaderChange, c.Conn.RemoteAddr().String(), s.addOrigin)
-		logs.Trace("%s request, method %s, host %s, url %s, remote address %s, target %s", r.URL.Scheme, r.Method, r.Host, r.URL.Path, c.RemoteAddr().String(), lk.Host)
-		//write
-		lenConn = conn.NewLenConn(connClient)
-		if err := r.Write(lenConn); err != nil {
-			logs.Error(err)
-			break
-		}
-		host.Flow.Add(int64(lenConn.Len), 0)
-
-	readReq:
-		//read req from connection
-		if r, err = http.ReadRequest(bufio.NewReader(c)); err != nil {
-			break
-		}
-		r.URL.Scheme = scheme
-		//What happened ，Why one character less???
-		r.Method = resetReqMethod(r.Method)
-		if hostTmp, err := file.GetDb().GetInfoByHost(r.Host, r); err != nil {
-			logs.Notice("the url %s %s %s can't be parsed!", r.URL.Scheme, r.Host, r.RequestURI)
-			break
-		} else if host != hostTmp {
-			host = hostTmp
-			isReset = true
-			connClient.Close()
-			goto reset
+			return
 		}
 	}
-	wg.Wait()
-}
 
-func resetReqMethod(method string) string {
-	if method == "ET" {
-		return "GET"
+	targetAddr, err := host.Target.GetRandomTarget()
+	if err != nil {
+		logs.Warn(err.Error())
+		s.writeErrorPage(w, http.StatusBadGateway)
+		return
 	}
-	if method == "OST" {
-		return "POST"
+
+	// Build single-request ReverseProxy whose DialContext tunnels through NPS bridge
+	transport := &http.Transport{
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 60 * time.Second,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			lk := conn.NewLink(common.CONN_TCP, targetAddr, host.Client.Cnf.Crypt, host.Client.Cnf.Compress, r.RemoteAddr, host.Target.LocalProxy)
+			rawTarget, dialErr := s.bridge.SendLinkInfo(host.Client.Id, lk, nil)
+			if dialErr != nil {
+				logs.Notice("connect to target %s error %s", lk.Host, dialErr)
+				return nil, dialErr
+			}
+			rw := conn.GetConn(rawTarget, lk.Crypt, lk.Compress, host.Client.Rate, true)
+			return &flowNetConn{
+				rw:   rw,
+				raw:  rawTarget,
+				flow: host.Flow,
+			}, nil
+		},
 	}
-	return method
+	defer transport.CloseIdleConnections()
+
+	targetURL := &url.URL{Scheme: "http", Host: targetAddr}
+	rp := &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1, // stream SSE/chunked responses immediately
+		Director: func(req *http.Request) {
+			req.URL.Scheme = targetURL.Scheme
+			req.URL.Host = targetURL.Host
+			common.ChangeHostAndHeader(req, host.HostChange, host.HeaderChange, r.RemoteAddr, s.addOrigin)
+			if _, ok := req.Header["User-Agent"]; !ok {
+				req.Header.Set("User-Agent", "")
+			}
+		},
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
+			logs.Notice("http proxy error for %s -> %s: %v", req.Host, targetAddr, proxyErr)
+			s.writeErrorPage(rw, http.StatusBadGateway)
+		},
+	}
+
+	if cacheKey != "" {
+		rp.ModifyResponse = func(resp *http.Response) error {
+			if !isCacheableResponse(resp) {
+				return nil
+			}
+			limited := io.LimitReader(resp.Body, maxCacheBodyBytes+1)
+			bodyBytes, readErr := io.ReadAll(limited)
+			if readErr != nil {
+				return readErr
+			}
+			if int64(len(bodyBytes)) > maxCacheBodyBytes {
+				// Too large to cache; stitch bytes back into body stream
+				resp.Body = struct {
+					io.Reader
+					io.Closer
+				}{
+					Reader: io.MultiReader(bytes.NewReader(bodyBytes), resp.Body),
+					Closer: resp.Body,
+				}
+				return nil
+			}
+			_ = resp.Body.Close()
+			resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			s.cache.AddWithTTL(cacheKey, &cachedHTTPResponse{
+				statusCode: resp.StatusCode,
+				header:     resp.Header.Clone(),
+				body:       bodyBytes,
+			}, defaultCacheTTL)
+			return nil
+		}
+	}
+
+	rp.ServeHTTP(w, r)
 }
 
 func (s *httpServer) NewServer(port int, scheme string) *http.Server {
 	return &http.Server{
-		Addr: ":" + strconv.Itoa(port),
+		Addr:              ":" + strconv.Itoa(port),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.URL.Scheme = scheme
-			s.handleTunneling(w, r)
+			s.handleProxyRequest(w, r, scheme)
 		}),
-		// Disable HTTP/2.
+		// Disable HTTP/2 on plain/default handler unless explicitly configured
 		TLSNextProto: make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
 }
+
+// flowNetConn wraps an NPS tunnel ReadWriteCloser as a net.Conn and accounts bytes to file.Flow.
+type flowNetConn struct {
+	rw   io.ReadWriteCloser
+	raw  net.Conn
+	flow *file.Flow
+}
+
+func (c *flowNetConn) Read(p []byte) (int, error) {
+	n, err := c.rw.Read(p)
+	if n > 0 && c.flow != nil {
+		c.flow.Add(0, int64(n))
+	}
+	return n, err
+}
+
+func (c *flowNetConn) Write(p []byte) (int, error) {
+	n, err := c.rw.Write(p)
+	if n > 0 && c.flow != nil {
+		c.flow.Add(int64(n), 0)
+	}
+	return n, err
+}
+
+func (c *flowNetConn) Close() error                       { return c.rw.Close() }
+func (c *flowNetConn) LocalAddr() net.Addr                { return c.raw.LocalAddr() }
+func (c *flowNetConn) RemoteAddr() net.Addr               { return c.raw.RemoteAddr() }
+func (c *flowNetConn) SetDeadline(t time.Time) error      { return c.raw.SetDeadline(t) }
+func (c *flowNetConn) SetReadDeadline(t time.Time) error  { return c.raw.SetReadDeadline(t) }
+func (c *flowNetConn) SetWriteDeadline(t time.Time) error { return c.raw.SetWriteDeadline(t) }

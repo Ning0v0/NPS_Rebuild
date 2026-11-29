@@ -1,25 +1,41 @@
 package proxy
 
 import (
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/cache"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
-	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/core/logs"
-	"github.com/pkg/errors"
+	beego "github.com/beego/beego/v2/server/web"
 )
+
+const (
+	maxTLSRecordLen = 16384 // RFC 8446 max TLS record payload size
+)
+
+type cachedCert struct {
+	cert    *tls.Certificate
+	modTime time.Time
+}
 
 type HttpsServer struct {
 	httpServer
-	listener         net.Listener
-	httpsListenerMap sync.Map
+	listener  net.Listener
+	tlsSrvMu  sync.Mutex
+	tlsSrv    *http.Server
+	certCache sync.Map // map[string]cachedCert
 }
 
 func NewHttpsServer(l net.Listener, bridge NetBridge, useCache bool, cacheLen int) *HttpsServer {
@@ -32,154 +48,148 @@ func NewHttpsServer(l net.Listener, bridge NetBridge, useCache bool, cacheLen in
 	return https
 }
 
-//start https server
+func (https *HttpsServer) loadCertCached(certFile, keyFile string) (*tls.Certificate, error) {
+	if certFile == "" || keyFile == "" || !common.FileExists(certFile) || !common.FileExists(keyFile) {
+		return nil, errors.New("certificate or key file not found")
+	}
+	info, err := os.Stat(certFile)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := certFile + "|" + keyFile
+	if v, ok := https.certCache.Load(cacheKey); ok {
+		cc := v.(cachedCert)
+		if cc.modTime.Equal(info.ModTime()) {
+			return cc.cert, nil
+		}
+	}
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
+	https.certCache.Store(cacheKey, cachedCert{cert: &pair, modTime: info.ModTime()})
+	return &pair, nil
+}
+
+func (https *HttpsServer) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	serverName := ""
+	if hello != nil {
+		serverName = hello.ServerName
+	}
+	if serverName != "" {
+		r := buildHttpsRequest(serverName)
+		if host, err := file.GetDb().GetInfoByHost(serverName, r); err == nil {
+			if cert, err := https.loadCertCached(host.CertFilePath, host.KeyFilePath); err == nil {
+				return cert, nil
+			}
+		}
+	}
+	defaultCert := beego.AppConfig.DefaultString("https_default_cert_file", "")
+	defaultKey := beego.AppConfig.DefaultString("https_default_key_file", "")
+	return https.loadCertCached(defaultCert, defaultKey)
+}
+
+// Start runs either SNI passthrough mode (https_just_proxy=true) or TLS-terminating reverse proxy mode.
 func (https *HttpsServer) Start() error {
 	if b, err := beego.AppConfig.Bool("https_just_proxy"); err == nil && b {
 		conn.Accept(https.listener, func(c net.Conn) {
 			https.handleHttps(c)
 		})
-	} else {
-		//start the default listener
-		certFile := beego.AppConfig.DefaultString("https_default_cert_file", "")
-		keyFile := beego.AppConfig.DefaultString("https_default_key_file", "")
-		if common.FileExists(certFile) && common.FileExists(keyFile) {
-			l := NewHttpsListener(https.listener)
-			https.NewHttps(l, certFile, keyFile)
-			https.httpsListenerMap.Store("default", l)
-		}
-		conn.Accept(https.listener, func(c net.Conn) {
-			serverName, rb := GetServerNameFromClientHello(c)
-			//if the clientHello does not contains sni ,use the default ssl certificate
-			if serverName == "" {
-				serverName = "default"
-			}
-			var l *HttpsListener
-			if v, ok := https.httpsListenerMap.Load(serverName); ok {
-				l = v.(*HttpsListener)
-			} else {
-				r := buildHttpsRequest(serverName)
-				if host, err := file.GetDb().GetInfoByHost(serverName, r); err != nil {
-					c.Close()
-					logs.Notice("the url %s can't be parsed!,remote addr %s", serverName, c.RemoteAddr().String())
-					return
-				} else {
-					if !common.FileExists(host.CertFilePath) || !common.FileExists(host.KeyFilePath) {
-						//if the host cert file or key file is not set ,use the default file
-						if v, ok := https.httpsListenerMap.Load("default"); ok {
-							l = v.(*HttpsListener)
-						} else {
-							c.Close()
-							logs.Error("the key %s cert %s file is not exist", host.KeyFilePath, host.CertFilePath)
-							return
-						}
-					} else {
-						l = NewHttpsListener(https.listener)
-						https.NewHttps(l, host.CertFilePath, host.KeyFilePath)
-						https.httpsListenerMap.Store(serverName, l)
-					}
-				}
-			}
-			acceptConn := conn.NewConn(c)
-			acceptConn.Rb = rb
-			l.acceptConn <- acceptConn
-		})
+		return nil
+	}
+
+	tlsConf := &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: https.getCertificate,
+	}
+	srv := https.NewServer(0, "https")
+	srv.TLSConfig = tlsConf
+	https.tlsSrvMu.Lock()
+	https.tlsSrv = srv
+	https.tlsSrvMu.Unlock()
+
+	return srv.Serve(tls.NewListener(https.listener, tlsConf))
+}
+
+// Close shuts down the HTTPS listener and TLS server cleanly.
+func (https *HttpsServer) Close() error {
+	https.tlsSrvMu.Lock()
+	srv := https.tlsSrv
+	https.tlsSrvMu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if https.listener != nil {
+		return https.listener.Close()
 	}
 	return nil
 }
 
-// close
-func (https *HttpsServer) Close() error {
-	return https.listener.Close()
-}
-
-// new https server by cert and key file
-func (https *HttpsServer) NewHttps(l net.Listener, certFile string, keyFile string) {
-	go func() {
-		logs.Error(https.NewServer(0, "https").ServeTLS(l, certFile, keyFile))
-	}()
-}
-
-//handle the https which is just proxy to other client
+// handleHttps handles raw SNI passthrough connections (https_just_proxy=true).
 func (https *HttpsServer) handleHttps(c net.Conn) {
 	hostName, rb := GetServerNameFromClientHello(c)
-	var targetAddr string
+	if hostName == "" || len(rb) == 0 {
+		_ = c.Close()
+		return
+	}
 	r := buildHttpsRequest(hostName)
-	var host *file.Host
-	var err error
-	if host, err = file.GetDb().GetInfoByHost(hostName, r); err != nil {
-		c.Close()
+	host, err := file.GetDb().GetInfoByHost(hostName, r)
+	if err != nil {
+		_ = c.Close()
 		logs.Notice("the url %s can't be parsed!", hostName)
 		return
 	}
 	if err := https.CheckFlowAndConnNum(host.Client); err != nil {
 		logs.Warn("client id %d, host id %d, error %s, when https connection", host.Client.Id, host.Id, err.Error())
-		c.Close()
+		_ = c.Close()
 		return
 	}
 	defer host.Client.AddConn()
-	if err = https.auth(r, conn.NewConn(c), host.Client.Cnf.U, host.Client.Cnf.P); err != nil {
-		logs.Warn("auth error", err, r.RemoteAddr)
+	targetAddr, err := host.Target.GetRandomTarget()
+	if err != nil {
+		logs.Warn(err.Error())
+		_ = c.Close()
 		return
 	}
-	if targetAddr, err = host.Target.GetRandomTarget(); err != nil {
-		logs.Warn(err.Error())
-	}
 	logs.Trace("new https connection,clientId %d,host %s,remote address %s", host.Client.Id, r.Host, c.RemoteAddr().String())
-	https.DealClient(conn.NewConn(c), host.Client, targetAddr, rb, common.CONN_TCP, nil, host.Flow, host.Target.LocalProxy)
+	_ = https.DealClient(conn.NewConn(c), host.Client, targetAddr, rb, common.CONN_TCP, nil, host.Flow, host.Target.LocalProxy)
 }
 
-type HttpsListener struct {
-	acceptConn     chan *conn.Conn
-	parentListener net.Listener
-}
-
-// https listener
-func NewHttpsListener(l net.Listener) *HttpsListener {
-	return &HttpsListener{parentListener: l, acceptConn: make(chan *conn.Conn)}
-}
-
-// accept
-func (httpsListener *HttpsListener) Accept() (net.Conn, error) {
-	httpsConn := <-httpsListener.acceptConn
-	if httpsConn == nil {
-		return nil, errors.New("get connection error")
-	}
-	return httpsConn, nil
-}
-
-// close
-func (httpsListener *HttpsListener) Close() error {
-	return nil
-}
-
-// addr
-func (httpsListener *HttpsListener) Addr() net.Addr {
-	return httpsListener.parentListener.Addr()
-}
-
-// get server name from connection by read client hello bytes
+// GetServerNameFromClientHello safely reads a complete TLS ClientHello record with a read deadline.
 func GetServerNameFromClientHello(c net.Conn) (string, []byte) {
-	buf := make([]byte, 4096)
-	data := make([]byte, 4096)
-	n, err := c.Read(buf)
-	if err != nil {
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	defer c.SetReadDeadline(time.Time{})
+
+	var header [5]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil {
 		return "", nil
 	}
-	if n < 42 {
+	// TLS record type 0x16 = Handshake
+	if header[0] != 0x16 {
 		return "", nil
 	}
-	copy(data, buf[:n])
+	recLen := int(binary.BigEndian.Uint16(header[3:5]))
+	if recLen < 42 || recLen > maxTLSRecordLen {
+		return "", nil
+	}
+	raw := make([]byte, 5+recLen)
+	copy(raw[:5], header[:])
+	if _, err := io.ReadFull(c, raw[5:]); err != nil {
+		return "", nil
+	}
+
+	payloadCopy := append([]byte(nil), raw[5:]...)
 	clientHello := new(crypt.ClientHelloMsg)
-	clientHello.Unmarshal(data[5:n])
-	return clientHello.GetServerName(), buf[:n]
+	if !clientHello.Unmarshal(payloadCopy) {
+		return "", raw
+	}
+	return clientHello.GetServerName(), raw
 }
 
-// build https request
 func buildHttpsRequest(hostName string) *http.Request {
 	r := new(http.Request)
 	r.RequestURI = "/"
-	r.URL = new(url.URL)
-	r.URL.Scheme = "https"
+	r.URL = &url.URL{Scheme: "https", Path: "/"}
 	r.Host = hostName
 	return r
 }

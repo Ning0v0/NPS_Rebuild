@@ -3,82 +3,123 @@ package cache
 import (
 	"container/list"
 	"sync"
+	"time"
 )
 
-// Cache is an LRU cache. It is safe for concurrent access.
+// Cache is a concurrency-safe LRU cache with optional per-entry TTL.
 type Cache struct {
 	// MaxEntries is the maximum number of cache entries before
 	// an item is evicted. Zero means no limit.
 	MaxEntries int
 
-	//Execute this callback function when an element is culled
+	// OnEvicted optionally specifies a callback function executed when an entry is purged.
 	OnEvicted func(key Key, value interface{})
 
-	ll    *list.List //list
-	cache sync.Map
+	mu    sync.Mutex
+	ll    *list.List
+	cache map[Key]*list.Element
 }
 
-// A Key may be any value that is comparable. See http://golang.org/ref/spec#Comparison_operators
+// Key may be any comparable value.
 type Key interface{}
 
 type entry struct {
-	key   Key
-	value interface{}
+	key       Key
+	value     interface{}
+	expiresAt time.Time
 }
 
-// New creates a new Cache.
-// If maxEntries is 0, the cache has no length limit.
-// that eviction is done by the caller.
+// New creates a new concurrency-safe LRU Cache.
 func New(maxEntries int) *Cache {
 	return &Cache{
 		MaxEntries: maxEntries,
 		ll:         list.New(),
-		//cache:      make(map[interface{}]*list.Element),
+		cache:      make(map[Key]*list.Element),
 	}
 }
 
-// If the key value already exists, move the key to the front
+// Add inserts or updates a key with no expiration.
 func (c *Cache) Add(key Key, value interface{}) {
-	if ee, ok := c.cache.Load(key); ok {
-		c.ll.MoveToFront(ee.(*list.Element)) // move to the front
-		ee.(*list.Element).Value.(*entry).value = value
+	c.AddWithTTL(key, value, 0)
+}
+
+// AddWithTTL inserts or updates a key that expires after ttl (if ttl > 0).
+func (c *Cache) AddWithTTL(key Key, value interface{}, ttl time.Duration) {
+	var exp time.Time
+	if ttl > 0 {
+		exp = time.Now().Add(ttl)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache == nil {
+		c.cache = make(map[Key]*list.Element)
+		c.ll = list.New()
+	}
+	if ee, ok := c.cache[key]; ok {
+		c.ll.MoveToFront(ee)
+		ent := ee.Value.(*entry)
+		ent.value = value
+		ent.expiresAt = exp
 		return
 	}
-	ele := c.ll.PushFront(&entry{key, value})
-	c.cache.Store(key, ele)
-	if c.MaxEntries != 0 && c.ll.Len() > c.MaxEntries { // Remove the oldest element if the limit is exceeded
-		c.RemoveOldest()
+	ele := c.ll.PushFront(&entry{key: key, value: value, expiresAt: exp})
+	c.cache[key] = ele
+	if c.MaxEntries > 0 && c.ll.Len() > c.MaxEntries {
+		c.removeOldestLocked()
 	}
 }
 
 // Get looks up a key's value from the cache.
 func (c *Cache) Get(key Key) (value interface{}, ok bool) {
-	if ele, hit := c.cache.Load(key); hit {
-		c.ll.MoveToFront(ele.(*list.Element))
-		return ele.(*list.Element).Value.(*entry).value, true
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache == nil {
+		return nil, false
 	}
-	return
+	if ele, hit := c.cache[key]; hit {
+		ent := ele.Value.(*entry)
+		if !ent.expiresAt.IsZero() && time.Now().After(ent.expiresAt) {
+			c.removeElementLocked(ele)
+			return nil, false
+		}
+		c.ll.MoveToFront(ele)
+		return ent.value, true
+	}
+	return nil, false
 }
 
 // Remove removes the provided key from the cache.
 func (c *Cache) Remove(key Key) {
-	if ele, hit := c.cache.Load(key); hit {
-		c.removeElement(ele.(*list.Element))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache == nil {
+		return
+	}
+	if ele, hit := c.cache[key]; hit {
+		c.removeElementLocked(ele)
 	}
 }
 
 // RemoveOldest removes the oldest item from the cache.
 func (c *Cache) RemoveOldest() {
-	ele := c.ll.Back()
-	if ele != nil {
-		c.removeElement(ele)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.removeOldestLocked()
+}
+
+func (c *Cache) removeOldestLocked() {
+	if c.ll == nil {
+		return
+	}
+	if ele := c.ll.Back(); ele != nil {
+		c.removeElementLocked(ele)
 	}
 }
 
-func (c *Cache) removeElement(e *list.Element) {
+func (c *Cache) removeElementLocked(e *list.Element) {
 	c.ll.Remove(e)
 	kv := e.Value.(*entry)
-	c.cache.Delete(kv.key)
+	delete(c.cache, kv.key)
 	if c.OnEvicted != nil {
 		c.OnEvicted(kv.key, kv.value)
 	}
@@ -86,17 +127,24 @@ func (c *Cache) removeElement(e *list.Element) {
 
 // Len returns the number of items in the cache.
 func (c *Cache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ll == nil {
+		return 0
+	}
 	return c.ll.Len()
 }
 
 // Clear purges all stored items from the cache.
 func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.OnEvicted != nil {
-		c.cache.Range(func(key, value interface{}) bool {
-			kv := value.(*list.Element).Value.(*entry)
+		for _, ele := range c.cache {
+			kv := ele.Value.(*entry)
 			c.OnEvicted(kv.key, kv.value)
-			return true
-		})
+		}
 	}
-	c.ll = nil
+	c.ll = list.New()
+	c.cache = make(map[Key]*list.Element)
 }

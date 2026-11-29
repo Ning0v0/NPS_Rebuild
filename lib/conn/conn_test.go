@@ -1,8 +1,12 @@
 package conn
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"testing"
+
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 )
 
 func TestSendAndGetLinkInfo(t *testing.T) {
@@ -45,5 +49,60 @@ func TestGetInfoEOFNoPanic(t *testing.T) {
 	}
 	if _, err := receiver.GetTaskInfo(); err == nil {
 		t.Fatal("expected error from GetTaskInfo on closed pipe")
+	}
+}
+
+func TestGetConnCryptAndSnappyCombined(t *testing.T) {
+	crypt.InitTls()
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	srv := GetConn(c1, true, true, nil, true)
+	cli := GetConn(c2, true, true, nil, false)
+
+	payload := bytes.Repeat([]byte("hello-nps-compressed-and-encrypted!"), 100)
+	errCh := make(chan error, 1)
+	go func() {
+		defer srv.Close()
+		_, err := srv.Write(payload)
+		errCh <- err
+	}()
+
+	got, err := io.ReadAll(cli)
+	if err != nil {
+		t.Fatalf("client read failed: %v", err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("server write failed: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch: got %d bytes, want %d bytes", len(got), len(payload))
+	}
+}
+
+func TestGetHostPostBodyAndIPv6AndBounds(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	go func() {
+		_, _ = c1.Write([]byte("POST http://[::1]:8080/submit HTTP/1.1\r\nHost: [::1]:8080\r\nContent-Length: 11\r\n\r\nhello=world"))
+	}()
+
+	nc := NewConn(c2)
+	method, addr, rb, err, req := nc.GetHost()
+	if err != nil {
+		t.Fatalf("GetHost failed: %v", err)
+	}
+	if method != "POST" || addr != "[::1]:8080" || req.Host != "[::1]:8080" {
+		t.Fatalf("unexpected GetHost result: method=%q addr=%q host=%q", method, addr, req.Host)
+	}
+	if !bytes.Contains(rb, []byte("hello=world")) {
+		t.Fatalf("expected raw bytes to retain POST body, got %q", string(rb))
+	}
+
+	if _, err := nc.GetShortContent(-5); err == nil {
+		t.Fatal("expected error on negative length")
 	}
 }

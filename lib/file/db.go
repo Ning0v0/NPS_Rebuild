@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ func GetDb() *DbUtils {
 
 // InitDbForTest replaces the singleton DB with an isolated temp-dir instance for tests.
 func InitDbForTest(runPath string) *DbUtils {
+	_ = os.MkdirAll(filepath.Join(runPath, "conf"), 0755)
 	jsonDb := NewJsonDb(runPath)
 	jsonDb.LoadClientFromJsonFile()
 	jsonDb.LoadTaskFromJsonFile()
@@ -355,12 +358,16 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 		return true
 	})
 
+	reqPath := r.RequestURI
+	if r.URL != nil && r.URL.Path != "" {
+		reqPath = r.URL.RequestURI()
+	}
 	for _, v := range hosts {
 		//If not set, default matches all
 		if v.Location == "" {
 			v.Location = "/"
 		}
-		if strings.Index(r.RequestURI, v.Location) == 0 {
+		if strings.HasPrefix(reqPath, v.Location) {
 			if h == nil || (len(v.Location) > len(h.Location)) {
 				h = v
 			}

@@ -22,6 +22,7 @@ import (
 type TunnelModeServer struct {
 	BaseServer
 	process  process
+	mu       sync.Mutex
 	listener net.Listener
 }
 
@@ -36,21 +37,35 @@ func NewTunnelModeServer(process process, bridge NetBridge, task *file.Tunnel) *
 
 //开始
 func (s *TunnelModeServer) Start() error {
-	return conn.NewTcpListenerAndProcess(s.task.ServerIp+":"+strconv.Itoa(s.task.Port), func(c net.Conn) {
+	l, err := net.Listen("tcp", net.JoinHostPort(s.task.ServerIp, strconv.Itoa(s.task.Port)))
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.listener = l
+	s.mu.Unlock()
+	conn.Accept(l, func(c net.Conn) {
 		if err := s.CheckFlowAndConnNum(s.task.Client); err != nil {
 			logs.Warn("client id %d, task id %d,error %s, when tcp connection", s.task.Client.Id, s.task.Id, err.Error())
-			c.Close()
+			_ = c.Close()
 			return
 		}
 		logs.Trace("new tcp connection,local port %d,client %d,remote address %s", s.task.Port, s.task.Client.Id, c.RemoteAddr())
-		s.process(conn.NewConn(c), s)
+		_ = s.process(conn.NewConn(c), s)
 		s.task.Client.AddConn()
-	}, &s.listener)
+	})
+	return nil
 }
 
 //close
 func (s *TunnelModeServer) Close() error {
-	return s.listener.Close()
+	s.mu.Lock()
+	l := s.listener
+	s.mu.Unlock()
+	if l != nil {
+		return l.Close()
+	}
+	return nil
 }
 
 //web管理方式
@@ -158,16 +173,19 @@ func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
 func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 	_, addr, rb, err, r := c.GetHost()
 	if err != nil {
-		c.Close()
+		_ = c.Close()
 		logs.Info(err)
 		return err
 	}
-	if r.Method == "CONNECT" {
-		c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
-		rb = nil
-	}
 	if err := s.auth(r, c, s.task.Client.Cnf.U, s.task.Client.Cnf.P); err != nil {
 		return err
+	}
+	if r.Method == http.MethodConnect {
+		if _, err := c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+			_ = c.Close()
+			return err
+		}
+		rb = nil
 	}
 	return s.DealClient(c, s.task.Client, addr, rb, common.CONN_TCP, nil, s.task.Flow, s.task.Target.LocalProxy)
 }

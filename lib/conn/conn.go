@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,17 +38,16 @@ func (s *Conn) readRequest(buf []byte) (n int, err error) {
 	var rd int
 	for {
 		rd, err = s.Read(buf[n:])
+		if rd > 0 {
+			n += rd
+			if bytes.Contains(buf[:n], []byte("\r\n\r\n")) {
+				return n, nil
+			}
+		}
 		if err != nil {
 			return
 		}
-		n += rd
-		if n < 4 {
-			continue
-		}
-		if string(buf[n-4:n]) == "\r\n\r\n" {
-			return
-		}
-		// buf is full, can't contain the request
+		// buf is full, can't contain the request headers
 		if n == cap(buf) {
 			err = io.ErrUnexpectedEOF
 			return
@@ -64,30 +62,25 @@ func (s *Conn) GetHost() (method, address string, rb []byte, err error, r *http.
 	if n, err = s.readRequest(b[:]); err != nil {
 		return
 	}
-	rb = b[:n]
+	rb = append([]byte(nil), b[:n]...)
 	r, err = http.ReadRequest(bufio.NewReader(bytes.NewReader(rb)))
 	if err != nil {
 		return
 	}
-	hostPortURL, err := url.Parse(r.Host)
-	if err != nil {
-		address = r.Host
-		err = nil
+	method = r.Method
+	host := r.Host
+	if host == "" && r.URL != nil {
+		host = r.URL.Host
+	}
+	if _, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+		address = host
 		return
 	}
-	if hostPortURL.Opaque == "443" {
-		if strings.Index(r.Host, ":") == -1 {
-			address = r.Host + ":443"
-		} else {
-			address = r.Host
-		}
-	} else {
-		if strings.Index(r.Host, ":") == -1 {
-			address = r.Host + ":80"
-		} else {
-			address = r.Host
-		}
+	defaultPort := "80"
+	if r.Method == http.MethodConnect || (r.URL != nil && r.URL.Scheme == "https") {
+		defaultPort = "443"
 	}
+	address = net.JoinHostPort(strings.Trim(host, "[]"), defaultPort)
 	return
 }
 
@@ -104,6 +97,9 @@ func (s *Conn) GetShortLenContent() (b []byte, err error) {
 }
 
 func (s *Conn) GetShortContent(l int) (b []byte, err error) {
+	if l < 0 || l > 10<<20 {
+		return nil, errors.New("invalid content length")
+	}
 	buf := make([]byte, l)
 	return buf, binary.Read(s, binary.LittleEndian, &buf)
 }
@@ -388,46 +384,36 @@ func SetUdpSession(sess *kcp.UDPSession) {
 
 //conn1 mux conn
 func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Rate, flow *file.Flow, isServer bool, rb []byte) {
-	//var in, out int64
-	//var wg sync.WaitGroup
 	connHandle := GetConn(conn1, crypt, snappy, rate, isServer)
 	if rb != nil {
-		connHandle.Write(rb)
+		_, _ = connHandle.Write(rb)
 	}
-	//go func(in *int64) {
-	//	wg.Add(1)
-	//	*in, _ = common.CopyBuffer(connHandle, conn2)
-	//	connHandle.Close()
-	//	conn2.Close()
-	//	wg.Done()
-	//}(&in)
-	//out, _ = common.CopyBuffer(conn2, connHandle)
-	//connHandle.Close()
-	//conn2.Close()
-	//wg.Wait()
-	//if flow != nil {
-	//	flow.Add(in, out)
-	//}
 	wg := new(sync.WaitGroup)
 	wg.Add(1)
-	err := goroutine.CopyConnsPool.Invoke(goroutine.NewConns(connHandle, conn2, flow, wg))
-	wg.Wait()
-	if err != nil {
+	if err := goroutine.CopyConnsPool.Invoke(goroutine.NewConns(connHandle, conn2, flow, wg)); err != nil {
 		logs.Error(err)
+		_ = connHandle.Close()
+		_ = conn2.Close()
+		wg.Done()
+		return
 	}
+	wg.Wait()
 }
 
-//get crypt or snappy conn
+// GetConn wraps conn with optional TLS encryption, Snappy compression, and rate limiting.
 func GetConn(conn net.Conn, cpt, snappy bool, rt *rate.Rate, isServer bool) io.ReadWriteCloser {
+	var rw io.ReadWriteCloser = conn
 	if cpt {
 		if isServer {
-			return rate.NewRateConn(crypt.NewTlsServerConn(conn), rt)
+			rw = crypt.NewTlsServerConn(conn)
+		} else {
+			rw = crypt.NewTlsClientConn(conn)
 		}
-		return rate.NewRateConn(crypt.NewTlsClientConn(conn), rt)
-	} else if snappy {
-		return rate.NewRateConn(NewSnappyConn(conn), rt)
 	}
-	return rate.NewRateConn(conn, rt)
+	if snappy {
+		rw = NewSnappyConn(rw)
+	}
+	return rate.NewRateConn(rw, rt)
 }
 
 type LenConn struct {

@@ -17,6 +17,7 @@ import (
 type UdpModeServer struct {
 	BaseServer
 	addrMap  sync.Map
+	mu       sync.Mutex
 	listener *net.UDPConn
 }
 
@@ -33,13 +34,16 @@ func (s *UdpModeServer) Start() error {
 	if s.task.ServerIp == "" {
 		s.task.ServerIp = "0.0.0.0"
 	}
-	s.listener, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(s.task.ServerIp), Port: s.task.Port})
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(s.task.ServerIp), Port: s.task.Port})
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.listener = l
+	s.mu.Unlock()
 	for {
 		buf := common.BufPoolUdp.Get().([]byte)
-		n, addr, err := s.listener.ReadFromUDP(buf)
+		n, addr, err := l.ReadFromUDP(buf)
 		if err != nil {
 			common.BufPoolUdp.Put(buf)
 			if strings.Contains(err.Error(), "use of closed network connection") {
@@ -98,5 +102,11 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 }
 
 func (s *UdpModeServer) Close() error {
-	return s.listener.Close()
+	s.mu.Lock()
+	l := s.listener
+	s.mu.Unlock()
+	if l != nil {
+		return l.Close()
+	}
+	return nil
 }
