@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
@@ -175,5 +177,34 @@ func TestGetTaskByMd5PasswordBlocksEmptyAndNonSecretAndHostCaseOverlap(t *testin
 	}
 	if !db.IsHostExist(&Host{Id: 3, Host: "app.example.com", Location: "/", Scheme: "all"}) {
 		t.Fatal("expected scheme='all' over existing 'http' collision to be detected")
+	}
+}
+
+func TestClientGetConnAtomicMaxConnAndTargetTrim(t *testing.T) {
+	c := &Client{Id: 1, MaxConn: 5}
+	var granted atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if c.GetConn() {
+				granted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if granted.Load() != 5 {
+		t.Fatalf("expected exactly 5 connections granted (MaxConn=5), got %d", granted.Load())
+	}
+
+	tg := &Target{TargetStr: "  127.0.0.1:8080\r\n\r\n  127.0.0.1:8081  \r\n"}
+	got1, err1 := tg.GetRandomTarget()
+	got2, err2 := tg.GetRandomTarget()
+	if err1 != nil || err2 != nil {
+		t.Fatalf("unexpected GetRandomTarget errors: %v, %v", err1, err2)
+	}
+	if !((got1 == "127.0.0.1:8080" && got2 == "127.0.0.1:8081") || (got1 == "127.0.0.1:8081" && got2 == "127.0.0.1:8080")) {
+		t.Fatalf("expected trimmed round-robin targets, got %q and %q", got1, got2)
 	}
 }

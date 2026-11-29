@@ -107,3 +107,28 @@ func TestTRPClientCloseIsolatedPerInstance(t *testing.T) {
 	}
 	c2.Close()
 }
+
+func TestNewConnVersionMismatchReturnsError(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer l.Close()
+
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		// Consume header + version strings, then send a wrong 32-byte md5 hash
+		buf := make([]byte, 128)
+		_, _ = c.Read(buf)
+		_, _ = c.Write([]byte("00000000000000000000000000000000"))
+	}()
+
+	nc, err := NewConn("tcp", "testvkey", l.Addr().String(), "main", "")
+	if err == nil || nc != nil {
+		t.Fatalf("expected non-nil error and nil conn on version mismatch, got conn=%v err=%v", nc, err)
+	}
+}

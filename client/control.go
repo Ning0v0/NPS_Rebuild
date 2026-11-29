@@ -227,8 +227,13 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 	if err != nil {
 		return nil, err
 	}
-	connection.SetDeadline(time.Now().Add(time.Second * 10))
-	defer connection.SetDeadline(time.Time{})
+	ok := false
+	defer func() {
+		if !ok {
+			_ = connection.Close()
+		}
+	}()
+	_ = connection.SetDeadline(time.Now().Add(time.Second * 10))
 	c := conn.NewConn(connection)
 	if _, err := c.Write([]byte(common.CONN_TEST)); err != nil {
 		return nil, err
@@ -246,7 +251,7 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 	}
 	if crypt.Md5(version.GetVersion()) != string(b) {
 		logs.Error("The client does not match the server version. The current core version of the client is", version.GetVersion())
-		return nil, err
+		return nil, errors.New("client core version does not match server")
 	}
 	if _, err := c.Write([]byte(common.Getverifyval(vkey))); err != nil {
 		return nil, err
@@ -254,13 +259,14 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 	if s, err := c.ReadFlag(); err != nil {
 		return nil, err
 	} else if s == common.VERIFY_EER {
-		return nil, errors.New(fmt.Sprintf("Validation key %s incorrect", vkey))
+		return nil, fmt.Errorf("validation key %s incorrect", vkey)
 	}
 	if _, err := c.Write([]byte(connType)); err != nil {
 		return nil, err
 	}
+	_ = connection.SetDeadline(time.Time{})
 	c.SetAlive(tp)
-
+	ok = true
 	return c, nil
 }
 
@@ -324,25 +330,27 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 	if err != nil {
 		return
 	}
-	err = getRemoteAddressFromServer(rAddr, localConn, md5Password, role, 0)
-	if err != nil {
+	if err = getRemoteAddressFromServer(rAddr, localConn, md5Password, role, 0); err != nil {
+		_ = localConn.Close()
 		logs.Error(err)
 		return
 	}
-	err = getRemoteAddressFromServer(rAddr, localConn, md5Password, role, 1)
-	if err != nil {
+	if err = getRemoteAddressFromServer(rAddr, localConn, md5Password, role, 1); err != nil {
+		_ = localConn.Close()
 		logs.Error(err)
 		return
 	}
-	err = getRemoteAddressFromServer(rAddr, localConn, md5Password, role, 2)
-	if err != nil {
+	if err = getRemoteAddressFromServer(rAddr, localConn, md5Password, role, 2); err != nil {
+		_ = localConn.Close()
 		logs.Error(err)
 		return
 	}
 	var remoteAddr1, remoteAddr2, remoteAddr3 string
+	_ = localConn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	for {
 		buf := make([]byte, 1024)
 		if n, addr, er := localConn.ReadFromUDP(buf); er != nil {
+			_ = localConn.Close()
 			err = er
 			return
 		} else {
@@ -361,6 +369,7 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 			break
 		}
 	}
+	_ = localConn.SetReadDeadline(time.Time{})
 	if remoteAddress, err = sendP2PTestMsg(localConn, remoteAddr1, remoteAddr2, remoteAddr3); err != nil {
 		return
 	}

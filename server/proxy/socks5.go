@@ -254,6 +254,9 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 				logs.Error("write data to client error", err.Error())
 				return
 			}
+			if s.task.Flow != nil {
+				s.task.Flow.Add(int64(n), 0)
+			}
 		}
 	}()
 
@@ -285,6 +288,9 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 			if _, err := reply.WriteTo(b[:l], dst); err != nil {
 				logs.Warn("write data to user", err.Error())
 				return
+			}
+			if s.task.Flow != nil {
+				s.task.Flow.Add(0, int64(l))
 			}
 		}
 	}()
@@ -320,7 +326,24 @@ func (s *Sock5ModeServer) handleConn(c net.Conn) {
 		_ = c.Close()
 		return
 	}
-	if (s.task.Client.Cnf.U != "" && s.task.Client.Cnf.P != "") || (s.task.MultiAccount != nil && len(s.task.MultiAccount.AccountMap) > 0) {
+	needAuth := (s.task.Client.Cnf.U != "" && s.task.Client.Cnf.P != "") || (s.task.MultiAccount != nil && len(s.task.MultiAccount.AccountMap) > 0)
+	requiredMethod := byte(0)
+	if needAuth {
+		requiredMethod = UserPassAuth
+	}
+	offered := false
+	for _, m := range methods {
+		if m == requiredMethod {
+			offered = true
+			break
+		}
+	}
+	if !offered {
+		_, _ = c.Write([]byte{5, 0xFF})
+		_ = c.Close()
+		return
+	}
+	if needAuth {
 		buf[1] = UserPassAuth
 		if _, err := c.Write(buf); err != nil {
 			_ = c.Close()
@@ -365,7 +388,7 @@ func (s *Sock5ModeServer) Auth(c net.Conn) error {
 	}
 
 	var U, P string
-	if s.task.MultiAccount != nil {
+	if s.task.MultiAccount != nil && len(s.task.MultiAccount.AccountMap) > 0 {
 		U = string(user)
 		var ok bool
 		P, ok = s.task.MultiAccount.AccountMap[U]

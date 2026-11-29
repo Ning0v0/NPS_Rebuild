@@ -26,8 +26,9 @@ const (
 )
 
 type cachedCert struct {
-	cert    *tls.Certificate
-	modTime time.Time
+	cert       *tls.Certificate
+	certMod    time.Time
+	keyMod     time.Time
 }
 
 type HttpsServer struct {
@@ -52,14 +53,18 @@ func (https *HttpsServer) loadCertCached(certFile, keyFile string) (*tls.Certifi
 	if certFile == "" || keyFile == "" || !common.FileExists(certFile) || !common.FileExists(keyFile) {
 		return nil, errors.New("certificate or key file not found")
 	}
-	info, err := os.Stat(certFile)
+	certInfo, err := os.Stat(certFile)
+	if err != nil {
+		return nil, err
+	}
+	keyInfo, err := os.Stat(keyFile)
 	if err != nil {
 		return nil, err
 	}
 	cacheKey := certFile + "|" + keyFile
 	if v, ok := https.certCache.Load(cacheKey); ok {
 		cc := v.(cachedCert)
-		if cc.modTime.Equal(info.ModTime()) {
+		if cc.certMod.Equal(certInfo.ModTime()) && cc.keyMod.Equal(keyInfo.ModTime()) {
 			return cc.cert, nil
 		}
 	}
@@ -67,7 +72,7 @@ func (https *HttpsServer) loadCertCached(certFile, keyFile string) (*tls.Certifi
 	if err != nil {
 		return nil, err
 	}
-	https.certCache.Store(cacheKey, cachedCert{cert: &pair, modTime: info.ModTime()})
+	https.certCache.Store(cacheKey, cachedCert{cert: &pair, certMod: certInfo.ModTime(), keyMod: keyInfo.ModTime()})
 	return &pair, nil
 }
 

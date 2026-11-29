@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -130,6 +131,7 @@ func (s *WebServer) Start() error {
 			Handler:           beego.BeeApp.Handlers,
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       120 * time.Second,
+			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 		}
 		s.mu.Lock()
 		s.httpSrv = srv

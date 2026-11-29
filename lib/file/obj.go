@@ -94,11 +94,19 @@ func (s *Client) AddConn() {
 }
 
 func (s *Client) GetConn() bool {
-	if s.MaxConn == 0 || int(s.NowConn) < s.MaxConn {
+	if s.MaxConn == 0 {
 		s.CutConn()
 		return true
 	}
-	return false
+	for {
+		cur := atomic.LoadInt32(&s.NowConn)
+		if int(cur) >= s.MaxConn {
+			return false
+		}
+		if atomic.CompareAndSwapInt32(&s.NowConn, cur, cur+1) {
+			return true
+		}
+	}
 }
 
 func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
@@ -126,9 +134,17 @@ func (s *Client) GetTunnelNum() (num int) {
 
 func (s *Client) HasHost(h *Host) bool {
 	var has bool
+	targetLoc := h.Location
+	if targetLoc == "" {
+		targetLoc = "/"
+	}
 	GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		if v.Client.Id == s.Id && v.Host == h.Host && h.Location == v.Location {
+		existingLoc := v.Location
+		if existingLoc == "" {
+			existingLoc = "/"
+		}
+		if v.Client.Id == s.Id && strings.EqualFold(v.Host, h.Host) && targetLoc == existingLoc {
 			has = true
 			return false
 		}
@@ -207,7 +223,13 @@ func (s *Target) GetRandomTarget() (string, error) {
 	s.Lock()
 	defer s.Unlock()
 	if s.TargetArr == nil {
-		s.TargetArr = strings.Split(s.TargetStr, "\n")
+		raw := strings.Split(s.TargetStr, "\n")
+		s.TargetArr = make([]string, 0, len(raw))
+		for _, item := range raw {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				s.TargetArr = append(s.TargetArr, trimmed)
+			}
+		}
 	}
 	if len(s.TargetArr) == 1 {
 		return s.TargetArr[0], nil

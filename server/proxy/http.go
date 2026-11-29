@@ -144,7 +144,14 @@ func canUseCache(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	if r.Header.Get("Authorization") != "" || r.Header.Get("Upgrade") != "" || r.Header.Get("Range") != "" {
+	if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Upgrade") != "" || r.Header.Get("Range") != "" {
+		return false
+	}
+	cc := strings.ToLower(r.Header.Get("Cache-Control"))
+	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") {
+		return false
+	}
+	if strings.Contains(strings.ToLower(r.Header.Get("Pragma")), "no-cache") {
 		return false
 	}
 	return true
@@ -161,10 +168,32 @@ func isCacheableResponse(resp *http.Response) bool {
 	if strings.Contains(cc, "no-store") || strings.Contains(cc, "private") || strings.Contains(cc, "no-cache") {
 		return false
 	}
+	if strings.Contains(strings.ToLower(resp.Header.Get("Pragma")), "no-cache") {
+		return false
+	}
+	vary := strings.ToLower(resp.Header.Get("Vary"))
+	if strings.Contains(vary, "*") || strings.Contains(vary, "cookie") || strings.Contains(vary, "authorization") {
+		return false
+	}
 	if resp.ContentLength > maxCacheBodyBytes {
 		return false
 	}
 	return true
+}
+
+func cloneCacheableHeaders(src http.Header) http.Header {
+	dst := src.Clone()
+	for _, connVal := range dst.Values("Connection") {
+		for _, field := range strings.Split(connVal, ",") {
+			if f := strings.TrimSpace(field); f != "" {
+				dst.Del(f)
+			}
+		}
+	}
+	for _, h := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Transfer-Encoding", "Te", "Trailer", "Upgrade"} {
+		dst.Del(h)
+	}
+	return dst
 }
 
 func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, scheme string) {
@@ -196,7 +225,13 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 
 	cacheKey := ""
 	if s.useCache && s.cache != nil && canUseCache(r) {
-		cacheKey = scheme + "|" + host.Host + "|" + r.URL.RequestURI()
+		// Use the actual lowercased request host (not host.Host) so wildcard rules
+		// like *.example.com cannot collide across different subdomains.
+		reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+		if reqHost == "" {
+			reqHost = strings.ToLower(host.Host)
+		}
+		cacheKey = scheme + "|" + reqHost + "|" + r.URL.RequestURI()
 		if v, ok := s.cache.Get(cacheKey); ok {
 			cached := v.(*cachedHTTPResponse)
 			for k, vals := range cached.header {
@@ -284,7 +319,7 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 			resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 			s.cache.AddWithTTL(cacheKey, &cachedHTTPResponse{
 				statusCode: resp.StatusCode,
-				header:     resp.Header.Clone(),
+				header:     cloneCacheableHeaders(resp.Header),
 				body:       bodyBytes,
 			}, defaultCacheTTL)
 			return nil

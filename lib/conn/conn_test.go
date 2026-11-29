@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 )
@@ -104,5 +105,23 @@ func TestGetHostPostBodyAndIPv6AndBounds(t *testing.T) {
 
 	if _, err := nc.GetShortContent(-5); err == nil {
 		t.Fatal("expected error on negative length")
+	}
+}
+
+func TestSetReadDeadlineBySecondWorksOnGenericNetConn(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	nc := NewConn(c2)
+	nc.SetReadDeadlineBySecond(1)
+	buf := make([]byte, 4)
+	start := time.Now()
+	_, err := nc.Read(buf)
+	if err == nil {
+		t.Fatal("expected timeout error on generic net.Conn (net.Pipe)")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("deadline took too long: %v", time.Since(start))
 	}
 }

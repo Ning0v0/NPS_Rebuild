@@ -19,7 +19,6 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
-	"github.com/Ning0v0/NPS_Rebuild/lib/pmux"
 	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
 	kcp "github.com/xtaci/kcp-go/v5"
 )
@@ -109,8 +108,12 @@ func (s *Conn) ReadLen(cLen int, buf []byte) (int, error) {
 	if cLen > len(buf) || cLen <= 0 {
 		return 0, errors.New("长度错误" + strconv.Itoa(cLen))
 	}
-	if n, err := io.ReadFull(s, buf[:cLen]); err != nil || n != cLen {
+	n, err := io.ReadFull(s, buf[:cLen])
+	if err != nil {
 		return n, errors.New("Error reading specified length " + err.Error())
+	}
+	if n != cLen {
+		return n, errors.New("Error reading specified length: short read")
 	}
 	return cLen, nil
 }
@@ -137,28 +140,15 @@ func (s *Conn) ReadFlag() (string, error) {
 
 //set alive
 func (s *Conn) SetAlive(tp string) {
-	switch s.Conn.(type) {
-	case *kcp.UDPSession:
-		s.Conn.(*kcp.UDPSession).SetReadDeadline(time.Time{})
-	case *net.TCPConn:
-		conn := s.Conn.(*net.TCPConn)
-		conn.SetReadDeadline(time.Time{})
-		//conn.SetKeepAlive(false)
-		//conn.SetKeepAlivePeriod(time.Duration(2 * time.Second))
-	case *pmux.PortConn:
-		s.Conn.(*pmux.PortConn).SetReadDeadline(time.Time{})
+	if s.Conn != nil {
+		_ = s.Conn.SetReadDeadline(time.Time{})
 	}
 }
 
 //set read deadline
 func (s *Conn) SetReadDeadlineBySecond(t time.Duration) {
-	switch s.Conn.(type) {
-	case *kcp.UDPSession:
-		s.Conn.(*kcp.UDPSession).SetReadDeadline(time.Now().Add(time.Duration(t) * time.Second))
-	case *net.TCPConn:
-		s.Conn.(*net.TCPConn).SetReadDeadline(time.Now().Add(time.Duration(t) * time.Second))
-	case *pmux.PortConn:
-		s.Conn.(*pmux.PortConn).SetReadDeadline(time.Now().Add(time.Duration(t) * time.Second))
+	if s.Conn != nil {
+		_ = s.Conn.SetReadDeadline(time.Now().Add(t * time.Second))
 	}
 }
 

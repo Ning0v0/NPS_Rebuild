@@ -5,29 +5,33 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/beego/beego/v2/core/logs"
 )
 
+const maxUdpSessions = 4096
+
 type udpSession struct {
-	ready  chan struct{}
-	target io.ReadWriteCloser
-	err    error
+	ready   chan struct{}
+	writeMu sync.Mutex
+	target  io.ReadWriteCloser
+	err     error
 }
 
 type UdpModeServer struct {
 	BaseServer
-	addrMap  sync.Map
-	mu       sync.Mutex
-	listener *net.UDPConn
+	addrMap      sync.Map
+	sessionCount atomic.Int32
+	mu           sync.Mutex
+	listener     *net.UDPConn
 }
 
-func NewUdpModeServer(bridge *bridge.Bridge, task *file.Tunnel) *UdpModeServer {
+func NewUdpModeServer(bridge NetBridge, task *file.Tunnel) *UdpModeServer {
 	s := new(UdpModeServer)
 	s.bridge = bridge
 	s.task = task
@@ -71,11 +75,22 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		ex := existing.(*udpSession)
 		<-ex.ready
 		if ex.err == nil && ex.target != nil {
+			ex.writeMu.Lock()
 			_, _ = ex.target.Write(data)
+			ex.writeMu.Unlock()
 			s.task.Flow.Add(int64(len(data)), 0)
 		}
 		return
 	}
+
+	if s.sessionCount.Add(1) > maxUdpSessions {
+		s.sessionCount.Add(-1)
+		sess.err = io.ErrShortBuffer
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		return
+	}
+	defer s.sessionCount.Add(-1)
 
 	if err := s.CheckFlowAndConnNum(s.task.Client); err != nil {
 		sess.err = err
@@ -102,7 +117,9 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		_ = target.Close()
 	}()
 
+	sess.writeMu.Lock()
 	_, _ = target.Write(data)
+	sess.writeMu.Unlock()
 	s.task.Flow.Add(int64(len(data)), 0)
 
 	buf := common.BufPoolUdp.Get().([]byte)
@@ -128,6 +145,19 @@ func (s *UdpModeServer) Close() error {
 	s.mu.Lock()
 	l := s.listener
 	s.mu.Unlock()
+	s.addrMap.Range(func(key, value interface{}) bool {
+		if sess, ok := value.(*udpSession); ok {
+			select {
+			case <-sess.ready:
+				if sess.target != nil {
+					_ = sess.target.Close()
+				}
+			default:
+			}
+		}
+		s.addrMap.Delete(key)
+		return true
+	})
 	if l != nil {
 		return l.Close()
 	}

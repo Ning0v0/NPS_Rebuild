@@ -42,18 +42,16 @@ func NewBaseServer(bridge *bridge.Bridge, task *file.Tunnel) *BaseServer {
 
 //add the flow
 func (s *BaseServer) FlowAdd(in, out int64) {
-	s.Lock()
-	defer s.Unlock()
-	s.task.Flow.ExportFlow += out
-	s.task.Flow.InletFlow += in
+	if s.task != nil && s.task.Flow != nil {
+		s.task.Flow.Add(in, out)
+	}
 }
 
 //change the flow
 func (s *BaseServer) FlowAddHost(host *file.Host, in, out int64) {
-	s.Lock()
-	defer s.Unlock()
-	host.Flow.ExportFlow += out
-	host.Flow.InletFlow += in
+	if host != nil && host.Flow != nil {
+		host.Flow.Add(in, out)
+	}
 }
 
 //write fail bytes to the connection

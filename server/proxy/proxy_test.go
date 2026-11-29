@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
@@ -260,4 +262,170 @@ func TestP2PServerDropsUnknownUnauthenticatedKeys(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("expected 0 p2p entries for unauthenticated keys, got %d", n)
 	}
+}
+
+func TestHTTPCacheCookieBypassWildcardIsolationAndHopByHop(t *testing.T) {
+	db := file.InitDbForTest(t.TempDir())
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Keep-Alive", "timeout=5")
+		if r.URL.Path == "/vary-cookie" {
+			w.Header().Set("Vary", "Cookie")
+		}
+		_, _ = w.Write([]byte("host=" + r.Host + "|cookie=" + r.Header.Get("Cookie")))
+	}))
+	defer backend.Close()
+	backendAddr := strings.TrimPrefix(backend.URL, "http://")
+
+	c := &file.Client{Id: 10, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewHost(&file.Host{
+		Id:       10,
+		Host:     "*.wild.test",
+		Scheme:   "all",
+		Location: "/",
+		Client:   c,
+		Flow:     &file.Flow{},
+		Target:   &file.Target{TargetStr: backendAddr},
+	})
+
+	hs := NewHttp(nil, nil, 0, 0, true, 16, false)
+	hs.bridge = dialBridge{}
+
+	// 1. Authenticated request with Cookie must NOT be cached or served to anonymous user
+	reqCookie := httptest.NewRequest(http.MethodGet, "http://a.wild.test/profile", nil)
+	reqCookie.Header.Set("Cookie", "session=admin-secret")
+	rrCookie := httptest.NewRecorder()
+	hs.handleProxyRequest(rrCookie, reqCookie, "http")
+	if !strings.Contains(rrCookie.Body.String(), "session=admin-secret") {
+		t.Fatalf("unexpected body for cookie req: %s", rrCookie.Body.String())
+	}
+
+	reqAnon := httptest.NewRequest(http.MethodGet, "http://a.wild.test/profile", nil)
+	rrAnon := httptest.NewRecorder()
+	hs.handleProxyRequest(rrAnon, reqAnon, "http")
+	if strings.Contains(rrAnon.Body.String(), "admin-secret") {
+		t.Fatalf("CRITICAL: cached Cookie response leaked to anonymous visitor: %s", rrAnon.Body.String())
+	}
+
+	// 2. Wildcard subdomains a.wild.test and b.wild.test must NOT collide in cache
+	reqA := httptest.NewRequest(http.MethodGet, "http://a.wild.test/page", nil)
+	rrA := httptest.NewRecorder()
+	hs.handleProxyRequest(rrA, reqA, "http")
+
+	reqB := httptest.NewRequest(http.MethodGet, "http://b.wild.test/page", nil)
+	rrB := httptest.NewRecorder()
+	hs.handleProxyRequest(rrB, reqB, "http")
+	if !strings.Contains(rrB.Body.String(), "host=b.wild.test") {
+		t.Fatalf("wildcard cache collision: b.wild.test got %q", rrB.Body.String())
+	}
+
+	// 3. Cached replay for a.wild.test/page must strip hop-by-hop headers (and unit-test Connection-nominated stripping)
+	reqA2 := httptest.NewRequest(http.MethodGet, "http://a.wild.test/page", nil)
+	rrA2 := httptest.NewRecorder()
+	hs.handleProxyRequest(rrA2, reqA2, "http")
+	if rrA2.Header().Get("Keep-Alive") != "" || rrA2.Header().Get("Connection") != "" {
+		t.Fatalf("expected hop-by-hop headers stripped on cached replay, got %v", rrA2.Header())
+	}
+	cleaned := cloneCacheableHeaders(http.Header{
+		"Connection":   {"X-Custom-Hop, keep-alive"},
+		"X-Custom-Hop": {"secret-hop"},
+		"Content-Type": {"text/plain"},
+	})
+	if cleaned.Get("X-Custom-Hop") != "" || cleaned.Get("Connection") != "" || cleaned.Get("Content-Type") != "text/plain" {
+		t.Fatalf("cloneCacheableHeaders failed: %v", cleaned)
+	}
+
+	// 4. Vary: Cookie response must not be cached
+	before := hits.Load()
+	for i := 0; i < 2; i++ {
+		reqV := httptest.NewRequest(http.MethodGet, "http://a.wild.test/vary-cookie", nil)
+		hs.handleProxyRequest(httptest.NewRecorder(), reqV, "http")
+	}
+	if hits.Load()-before != 2 {
+		t.Fatalf("expected Vary: Cookie responses to bypass cache, got %d backend hits", hits.Load()-before)
+	}
+}
+
+func TestSOCKS5EmptyMultiAccountFallsBackToClientCnfAndRejectsUnOfferedMethod(t *testing.T) {
+	task := &file.Tunnel{
+		Id:           1,
+		Mode:         "socks5",
+		Client:       &file.Client{Id: 1, Cnf: &file.Config{U: "user1", P: "pass1"}, Flow: &file.Flow{}},
+		MultiAccount: &file.MultiAccount{AccountMap: map[string]string{}},
+		Flow:         &file.Flow{},
+		Target:       &file.Target{},
+	}
+	srv := NewSock5ModeServer(dialBridge{}, task)
+
+	// 1. Client only offers No-Auth (0x00) when auth is required -> must reply 0x05, 0xFF
+	s1, c1 := net.Pipe()
+	done1 := make(chan struct{})
+	go func() {
+		srv.handleConn(s1)
+		close(done1)
+	}()
+	_, _ = c1.Write([]byte{5, 1, 0})
+	reply := make([]byte, 2)
+	if _, err := io.ReadFull(c1, reply); err != nil || reply[0] != 5 || reply[1] != 0xFF {
+		t.Fatalf("expected SOCKS5 0x05 0xFF when auth method not offered, got %x (err=%v)", reply, err)
+	}
+	_ = c1.Close()
+	<-done1
+
+	// 2. Empty MultiAccount.AccountMap must fall back to Client.Cnf.U/P
+	s2, c2 := net.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Auth(s2)
+		_ = s2.Close()
+	}()
+	// RFC 1929 auth: ver=1, ulen=5, "user1", plen=5, "pass1"
+	_, _ = c2.Write([]byte{1, 5, 'u', 's', 'e', 'r', '1', 5, 'p', 'a', 's', 's', '1'})
+	authReply := make([]byte, 2)
+	_, _ = io.ReadFull(c2, authReply)
+	_ = c2.Close()
+	if err := <-errCh; err != nil || authReply[1] != authSuccess {
+		t.Fatalf("expected fallback to Client.Cnf credentials to succeed, err=%v reply=%x", err, authReply)
+	}
+}
+
+type pipeBridge struct {
+	serverSide net.Conn
+}
+
+func (b *pipeBridge) SendLinkInfo(_ int, _ *conn.Link, _ *file.Tunnel) (net.Conn, error) {
+	return b.serverSide, nil
+}
+
+func TestUDPModeServerConcurrentWriteNoRaceAndCloseCleansSessions(t *testing.T) {
+	sSide, cSide := net.Pipe()
+	defer cSide.Close()
+
+	go func() {
+		_, _ = io.Copy(io.Discard, cSide)
+	}()
+
+	task := &file.Tunnel{
+		Id:     5,
+		Mode:   "udp",
+		Client: &file.Client{Id: 5, Cnf: &file.Config{Compress: true}, Flow: &file.Flow{}},
+		Flow:   &file.Flow{},
+		Target: &file.Target{TargetStr: "127.0.0.1:9999"},
+	}
+	srv := NewUdpModeServer(&pipeBridge{serverSide: sSide}, task)
+	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 55555}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			srv.process(addr, []byte("udp-packet"))
+		}(i)
+	}
+	time.Sleep(50 * time.Millisecond)
+	_ = srv.Close()
+	wg.Wait()
 }
