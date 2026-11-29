@@ -60,7 +60,7 @@ type Client struct {
 	MaxConn         int        //the max connection num of client allow
 	NowConn         int32      //the connection num of now
 	WebUserName     string     //the username of web login
-	WebPassword     string     //the password of web login
+	WebPassword     string     `json:"-"` //never serialize password hash into API/JSON responses
 	ConfigConnAllow bool       //is allow connected by config file
 	MaxTunnelNum    int
 	Version         string

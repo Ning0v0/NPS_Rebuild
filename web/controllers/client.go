@@ -43,14 +43,14 @@ func sanitizeClient(c *file.Client) *file.Client {
 func (s *ClientController) List() {
 	if s.Ctx.Request.Method == "GET" {
 		s.Data["menu"] = "client"
-		s.SetInfo("client")
+		s.setInfo("client")
 		s.display("client/list")
 		return
 	}
-	start, length := s.GetAjaxParams()
+	start, length := s.getAjaxParams()
 	var clientId int
-	if !s.IsAdmin() {
-		clientId, _ = s.CurrentClientID()
+	if !s.isAdmin() {
+		clientId, _ = s.currentClientIDVal()
 	}
 	rawList, cnt := server.GetClientList(start, length, s.getEscapeString("search"), s.getEscapeString("sort"), s.getEscapeString("order"), clientId)
 	list := make([]*file.Client, 0, len(rawList))
@@ -64,22 +64,25 @@ func (s *ClientController) List() {
 	if server.Bridge != nil {
 		cmd["bridgePort"] = server.Bridge.TunnelPort
 	}
-	s.AjaxTable(list, cnt, cnt, cmd)
+	s.ajaxTable(list, cnt, cnt, cmd)
 }
 
-// 添加客户端
 func (s *ClientController) Add() {
 	if s.Ctx.Request.Method == "GET" {
 		s.Data["menu"] = "client"
-		s.SetInfo("add client")
+		s.setInfo("add client")
 		s.display()
 		return
 	}
 	webPass := s.GetString("web_password")
+	if len(webPass) > 72 {
+		s.ajaxErr("password length must not exceed 72 bytes")
+		return
+	}
 	if webPass != "" {
 		hashed, err := crypt.HashPassword(webPass)
 		if err != nil {
-			s.AjaxErr("failed to hash password")
+			s.ajaxErr("failed to hash password")
 			return
 		}
 		webPass = hashed
@@ -93,32 +96,32 @@ func (s *ClientController) Add() {
 			U:        s.getEscapeString("u"),
 			P:        s.getEscapeString("p"),
 			Compress: common.GetBoolByStr(s.getEscapeString("compress")),
-			Crypt:    s.GetBoolNoErr("crypt"),
+			Crypt:    s.getBoolNoErr("crypt"),
 		},
-		ConfigConnAllow: s.GetBoolNoErr("config_conn_allow"),
-		RateLimit:       s.GetIntNoErr("rate_limit"),
-		MaxConn:         s.GetIntNoErr("max_conn"),
+		ConfigConnAllow: s.getBoolNoErr("config_conn_allow"),
+		RateLimit:       s.getIntNoErr("rate_limit"),
+		MaxConn:         s.getIntNoErr("max_conn"),
 		WebUserName:     s.getEscapeString("web_username"),
 		WebPassword:     webPass,
-		MaxTunnelNum:    s.GetIntNoErr("max_tunnel"),
+		MaxTunnelNum:    s.getIntNoErr("max_tunnel"),
 		Flow: &file.Flow{
 			ExportFlow: 0,
 			InletFlow:  0,
-			FlowLimit:  int64(s.GetIntNoErr("flow_limit")),
+			FlowLimit:  int64(s.getIntNoErr("flow_limit")),
 		},
 	}
 	if err := file.GetDb().NewClient(t); err != nil {
-		s.AjaxErr(err.Error())
+		s.ajaxErr(err.Error())
 		return
 	}
-	s.AjaxOk("add success")
+	s.ajaxOk("add success")
 }
 
 func (s *ClientController) GetClient() {
 	if s.Ctx.Request.Method == "POST" {
-		id := s.GetIntNoErr("id")
-		if !s.IsAdmin() {
-			if cid, ok := s.CurrentClientID(); !ok || id != cid {
+		id := s.getIntNoErr("id")
+		if !s.isAdmin() {
+			if cid, ok := s.currentClientIDVal(); !ok || id != cid {
 				s.abortForbidden("forbidden")
 				return
 			}
@@ -131,15 +134,14 @@ func (s *ClientController) GetClient() {
 			data["data"] = sanitizeClient(c)
 		}
 		s.Data["json"] = data
-		s.ServeJSON()
+		_ = s.ServeJSON()
 	}
 }
 
-// 修改客户端
 func (s *ClientController) Edit() {
-	id := s.GetIntNoErr("id")
-	if !s.IsAdmin() {
-		if cid, ok := s.CurrentClientID(); !ok || id != cid {
+	id := s.getIntNoErr("id")
+	if !s.isAdmin() {
+		if cid, ok := s.currentClientIDVal(); !ok || id != cid {
 			s.abortForbidden("forbidden")
 			return
 		}
@@ -151,51 +153,58 @@ func (s *ClientController) Edit() {
 		} else {
 			s.Data["c"] = sanitizeClient(c)
 		}
-		s.SetInfo("edit client")
+		s.setInfo("edit client")
 		s.display()
 		return
 	}
 	c, err := file.GetDb().GetClient(id)
 	if err != nil {
-		s.AjaxErr("client ID not found")
+		s.ajaxErr("client ID not found")
 		return
 	}
 	webUserName := s.getEscapeString("web_username")
 	if webUserName != "" {
 		if webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
-			s.AjaxErr("web login username duplicate, please reset")
+			s.ajaxErr("web login username duplicate, please reset")
 			return
 		}
 	}
-	if s.IsAdmin() {
-		if !file.GetDb().VerifyVkey(s.getEscapeString("vkey"), c.Id) {
-			s.AjaxErr("Vkey duplicate, please reset")
-			return
+	if newPass := s.GetString("web_password"); len(newPass) > 72 {
+		s.ajaxErr("password length must not exceed 72 bytes")
+		return
+	}
+	if s.isAdmin() {
+		newVkey := s.getEscapeString("vkey")
+		if newVkey != "" {
+			if !file.GetDb().VerifyVkey(newVkey, c.Id) {
+				s.ajaxErr("Vkey duplicate, please reset")
+				return
+			}
+			c.VerifyKey = newVkey
 		}
-		c.VerifyKey = s.getEscapeString("vkey")
-		c.Flow.FlowLimit = int64(s.GetIntNoErr("flow_limit"))
-		c.RateLimit = s.GetIntNoErr("rate_limit")
-		c.MaxConn = s.GetIntNoErr("max_conn")
-		c.MaxTunnelNum = s.GetIntNoErr("max_tunnel")
+		c.Flow.FlowLimit = int64(s.getIntNoErr("flow_limit"))
+		c.RateLimit = s.getIntNoErr("rate_limit")
+		c.MaxConn = s.getIntNoErr("max_conn")
+		c.MaxTunnelNum = s.getIntNoErr("max_tunnel")
+		c.ConfigConnAllow = s.getBoolNoErr("config_conn_allow")
 	}
 	c.Remark = s.getEscapeString("remark")
 	c.Cnf.U = s.getEscapeString("u")
 	c.Cnf.P = s.getEscapeString("p")
 	c.Cnf.Compress = common.GetBoolByStr(s.getEscapeString("compress"))
-	c.Cnf.Crypt = s.GetBoolNoErr("crypt")
+	c.Cnf.Crypt = s.getBoolNoErr("crypt")
 	b, err := beego.AppConfig.Bool("allow_user_change_username")
-	if s.IsAdmin() || (err == nil && b) {
+	if s.isAdmin() || (err == nil && b) {
 		c.WebUserName = webUserName
 	}
 	if newPass := s.GetString("web_password"); newPass != "" {
 		hashed, err := crypt.HashPassword(newPass)
 		if err != nil {
-			s.AjaxErr("failed to hash password")
+			s.ajaxErr("failed to hash password")
 			return
 		}
 		c.WebPassword = hashed
 	}
-	c.ConfigConnAllow = s.GetBoolNoErr("config_conn_allow")
 	if c.Rate != nil {
 		c.Rate.Stop()
 	}
@@ -207,39 +216,38 @@ func (s *ClientController) Edit() {
 		c.Rate.Start()
 	}
 	file.GetDb().JsonDb.StoreClientsToJsonFile()
-	s.AjaxOk("save success")
+	s.ajaxOk("save success")
 }
 
-// 更改状态
 func (s *ClientController) ChangeStatus() {
-	if !s.IsAdmin() {
+	if !s.isAdmin() {
 		s.abortForbidden("forbidden")
 		return
 	}
-	id := s.GetIntNoErr("id")
+	id := s.getIntNoErr("id")
 	if client, err := file.GetDb().GetClient(id); err == nil {
-		client.Status = s.GetBoolNoErr("status")
+		client.Status = s.getBoolNoErr("status")
 		if !client.Status {
 			server.DelClientConnect(client.Id)
 		}
-		s.AjaxOk("modified success")
+		file.GetDb().JsonDb.StoreClientsToJsonFile()
+		s.ajaxOk("modified success")
 		return
 	}
-	s.AjaxErr("modified fail")
+	s.ajaxErr("modified fail")
 }
 
-// 删除客户端
 func (s *ClientController) Del() {
-	if !s.IsAdmin() {
+	if !s.isAdmin() {
 		s.abortForbidden("forbidden")
 		return
 	}
-	id := s.GetIntNoErr("id")
+	id := s.getIntNoErr("id")
 	if err := file.GetDb().DelClient(id); err != nil {
-		s.AjaxErr("delete error")
+		s.ajaxErr("delete error")
 		return
 	}
 	server.DelTunnelAndHostByClientId(id, false)
 	server.DelClientConnect(id)
-	s.AjaxOk("delete success")
+	s.ajaxOk("delete success")
 }

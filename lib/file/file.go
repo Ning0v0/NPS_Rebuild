@@ -62,12 +62,21 @@ func (s *JsonDb) LoadTaskFromJsonFile() {
 	})
 }
 
+// PersistedClient preserves WebPassword for disk storage and config-mode wire serialization
+// while Client.WebPassword remains json:"-" for all HTTP/Web API JSON responses.
+type PersistedClient struct {
+	*Client
+	WebPassword string `json:"WebPassword,omitempty"`
+}
+
 func (s *JsonDb) LoadClientFromJsonFile() {
 	loadSyncMapFromFile(s.ClientFilePath, func(raw []byte) {
-		post := new(Client)
-		if json.Unmarshal(raw, post) != nil {
+		stored := PersistedClient{Client: new(Client)}
+		if json.Unmarshal(raw, &stored) != nil || stored.Client == nil {
 			return
 		}
+		post := stored.Client
+		post.WebPassword = stored.WebPassword
 		if post.Cnf == nil {
 			post.Cnf = new(Config)
 		}
@@ -311,7 +320,8 @@ func storeSyncMapToFile(m *sync.Map, filePath string) {
 			if obj.NoStore {
 				return true
 			}
-			items = append(items, keyedItem{id: id, obj: snapshotClient(obj)})
+			cp := snapshotClient(obj)
+			items = append(items, keyedItem{id: id, obj: PersistedClient{Client: cp, WebPassword: cp.WebPassword}})
 		}
 		return true
 	})

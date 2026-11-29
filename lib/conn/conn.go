@@ -209,12 +209,15 @@ func (s *Conn) GetHostInfo() (h *file.Host, err error) {
 
 //get task info
 func (s *Conn) GetConfigInfo() (c *file.Client, err error) {
-	if err = s.getInfo(&c); err != nil {
+	stored := file.PersistedClient{Client: new(file.Client)}
+	if err = s.getInfo(&stored); err != nil {
 		return nil, err
 	}
-	if c == nil {
+	if stored.Client == nil {
 		return nil, errors.New("empty config info")
 	}
+	c = stored.Client
+	c.WebPassword = stored.WebPassword
 	c.NoStore = true
 	c.Status = true
 	if c.Flow == nil {
@@ -251,6 +254,9 @@ func (s *Conn) SendInfo(t interface{}, flag string) (int, error) {
 	raw := bytes.NewBuffer([]byte{})
 	if flag != "" {
 		binary.Write(raw, binary.LittleEndian, []byte(flag))
+	}
+	if cl, ok := t.(*file.Client); ok && cl != nil {
+		t = file.PersistedClient{Client: cl, WebPassword: cl.WebPassword}
 	}
 	b, err := json.Marshal(t)
 	if err != nil {

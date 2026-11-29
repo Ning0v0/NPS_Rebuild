@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/beego/beego/v2/core/logs"
 )
@@ -370,7 +371,7 @@ func (s *Sock5ModeServer) Auth(c net.Conn) error {
 		P = s.task.Client.Cnf.P
 	}
 
-	if string(user) == U && string(pass) == P {
+	if crypt.ConstantTimeEqual(string(user), U) && crypt.ConstantTimeEqual(string(pass), P) {
 		if _, err := c.Write([]byte{userAuthVersion, authSuccess}); err != nil {
 			return err
 		}

@@ -67,7 +67,7 @@ func CheckAuth(r *http.Request, user, passwd string) bool {
 	if len(pair) != 2 {
 		return false
 	}
-	return pair[0] == user && pair[1] == passwd
+	return crypt.ConstantTimeEqual(pair[0], user) && crypt.ConstantTimeEqual(pair[1], passwd)
 }
 
 //get bool by str

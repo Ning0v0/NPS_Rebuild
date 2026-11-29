@@ -16,6 +16,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	"github.com/Ning0v0/NPS_Rebuild/web/routers"
 	beego "github.com/beego/beego/v2/server/web"
@@ -402,5 +403,120 @@ metrics_enabled = true
 	mOpen := doReq(http.MethodGet, "/metrics", nil, nil, nil)
 	if mOpen.Code != http.StatusOK || !strings.Contains(mOpen.Body.String(), "nps_flow_inlet_bytes_total") {
 		t.Fatalf("expected 200 on /metrics when enabled, got %d (%s)", mOpen.Code, mOpen.Body.String())
+	}
+}
+
+func TestCycle1ModePortAllowlistWildcardPasswordLeakAndAutoRouter(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_user_login = true
+allow_ports = 20000-20010
+`)
+	tool.InitAllowPort()
+
+	userHash, _ := crypt.HashPassword("alicepass")
+	db := file.GetDb()
+	c1 := &file.Client{
+		Id:              10,
+		VerifyKey:       "vkey-cycle1-0001",
+		Status:          true,
+		ConfigConnAllow: false,
+		WebUserName:     "alice",
+		WebPassword:     userHash,
+		Cnf:             &file.Config{},
+		Flow:            &file.Flow{},
+	}
+	if err := db.NewClient(c1); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c1.Rate.Stop()
+
+	// Seed a secret tunnel owned by alice
+	tSecret := &file.Tunnel{
+		Id:       50,
+		Port:     0,
+		Mode:     "secret",
+		Password: "secret-key-cycle1",
+		Status:   true,
+		Client:   c1,
+		Target:   &file.Target{TargetStr: "127.0.0.1:8080"},
+		Flow:     &file.Flow{},
+	}
+	db.JsonDb.Tasks.Store(tSecret.Id, tSecret)
+
+	// Log in with a pre-planted session cookie to verify SessionRegenerateID rotates SID
+	preCookie := &http.Cookie{Name: "nps_test_session", Value: "attacker-fixed-sid"}
+	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"alice"},
+		"password": {"alicepass"},
+	}, []*http.Cookie{preCookie}, nil)
+	cookies := loginRR.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Value == "attacker-fixed-sid" {
+		t.Fatalf("expected session ID to rotate on login, got cookies=%v", cookies)
+	}
+
+	pageRR := doReq(http.MethodGet, "/client/list", nil, cookies, nil)
+	re := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`)
+	m := re.FindStringSubmatch(pageRR.Body.String())
+	if len(m) != 2 {
+		t.Fatal("missing csrf token")
+	}
+	csrf := map[string]string{"X-CSRF-Token": m[1]}
+
+	// 1. Tunnel JSON must NEVER expose Client.WebPassword hash
+	tunRR := doReq(http.MethodPost, "/index/gettunnel", url.Values{"client_id": {"10"}, "offset": {"0"}, "limit": {"10"}}, cookies, csrf)
+	if strings.Contains(tunRR.Body.String(), "$2a$") || strings.Contains(tunRR.Body.String(), "WebPassword") {
+		t.Fatalf("gettunnel leaked WebPassword: %s", tunRR.Body.String())
+	}
+
+	// 2. Reject internal modes (webServer / httpHostServer)
+	badModeRR := doReq(http.MethodPost, "/index/add", url.Values{"type": {"webServer"}, "port": {"0"}, "client_id": {"10"}}, cookies, csrf)
+	if !strings.Contains(badModeRR.Body.String(), `"status": 0`) && !strings.Contains(badModeRR.Body.String(), `"status":0`) {
+		t.Fatalf("expected invalid mode webServer to be rejected, got: %s", badModeRR.Body.String())
+	}
+
+	// 3. Block allow_ports bypass via Edit (secret -> tcp on disallowed port 22)
+	bypassRR := doReq(http.MethodPost, "/index/edit", url.Values{
+		"id":        {"50"},
+		"client_id": {"10"},
+		"type":      {"tcp"},
+		"port":      {"22"},
+		"target":    {"127.0.0.1:8080"},
+	}, cookies, csrf)
+	if !strings.Contains(bypassRR.Body.String(), `"status": 0`) && !strings.Contains(bypassRR.Body.String(), `"status":0`) {
+		t.Fatalf("expected secret->tcp allow_ports bypass to be rejected, got: %s", bypassRR.Body.String())
+	}
+
+	// 4. Non-admin cannot add wildcard host
+	wildRR := doReq(http.MethodPost, "/index/addhost", url.Values{
+		"client_id": {"10"},
+		"host":      {"*.example.com"},
+		"scheme":    {"all"},
+		"target":    {"127.0.0.1:8080"},
+	}, cookies, csrf)
+	if wildRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin wildcard host, got %d (%s)", wildRR.Code, wildRR.Body.String())
+	}
+
+	// 5. Non-admin cannot self-enable ConfigConnAllow via /client/edit
+	editSelfRR := doReq(http.MethodPost, "/client/edit", url.Values{
+		"id":                {"10"},
+		"config_conn_allow": {"true"},
+		"remark":            {"updated"},
+	}, cookies, csrf)
+	if editSelfRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 on self edit, got %d (%s)", editSelfRR.Code, editSelfRR.Body.String())
+	}
+	if updatedC, _ := db.GetClient(10); updatedC.ConfigConnAllow {
+		t.Fatal("non-admin was able to self-enable ConfigConnAllow!")
+	}
+
+	// 6. Unexported BaseController helper must NOT be reachable via AutoRouter
+	autoRR := doReq(http.MethodGet, "/index/checkuserauth", nil, cookies, nil)
+	if autoRR.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /index/checkuserauth, got %d", autoRR.Code)
 	}
 }

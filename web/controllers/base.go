@@ -36,11 +36,11 @@ func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) b
 	return crypt.ConstantTimeEqual(strings.ToLower(md5Key), expected)
 }
 
-func (s *BaseController) IsAdmin() bool {
+func (s *BaseController) isAdmin() bool {
 	return s.isAdminUser
 }
 
-func (s *BaseController) CurrentClientID() (int, bool) {
+func (s *BaseController) currentClientIDVal() (int, bool) {
 	return s.currentClientID, s.hasClientID
 }
 
@@ -48,7 +48,7 @@ func (s *BaseController) abortUnauthorized() {
 	if s.IsAjax() || s.Ctx.Request.Method != http.MethodGet {
 		s.Ctx.Output.SetStatus(http.StatusUnauthorized)
 		s.Data["json"] = map[string]interface{}{"status": 0, "msg": "unauthorized"}
-		s.ServeJSON()
+		_ = s.ServeJSON()
 	} else {
 		s.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)
 	}
@@ -62,7 +62,7 @@ func (s *BaseController) abortForbidden(msg string) {
 	s.Ctx.Output.SetStatus(http.StatusForbidden)
 	if s.IsAjax() || s.Ctx.Request.Method != http.MethodGet {
 		s.Data["json"] = map[string]interface{}{"status": 0, "msg": msg}
-		s.ServeJSON()
+		_ = s.ServeJSON()
 	} else {
 		s.error()
 	}
@@ -85,7 +85,7 @@ func (s *BaseController) Prepare() {
 	// param 2 is timestamp (within +-20s window)
 	// Requires auth_key to be non-empty in configuration.
 	md5Key := s.GetString("auth_key")
-	timestamp := s.GetIntNoErr("timestamp")
+	timestamp := s.getIntNoErr("timestamp")
 	configKey := beego.AppConfig.DefaultString("auth_key", "")
 	if isValidAPIAuth(md5Key, timestamp, configKey, time.Now().Unix()) {
 		s.apiAuthed = true
@@ -98,7 +98,7 @@ func (s *BaseController) Prepare() {
 		}
 		isAdmin, ok := s.GetSession("isAdmin").(bool)
 		if !ok {
-			s.DestroySession()
+			_ = s.DestroySession()
 			s.abortUnauthorized()
 			return
 		}
@@ -107,7 +107,7 @@ func (s *BaseController) Prepare() {
 		csrf, ok := s.GetSession("csrf_token").(string)
 		if !ok || csrf == "" {
 			csrf = crypt.GetRandomString(32)
-			s.SetSession("csrf_token", csrf)
+			_ = s.SetSession("csrf_token", csrf)
 		}
 		s.Data["csrf_token"] = csrf
 
@@ -126,7 +126,7 @@ func (s *BaseController) Prepare() {
 		if !isAdmin {
 			clientID, ok := s.GetSession("clientId").(int)
 			if !ok || clientID <= 0 {
-				s.DestroySession()
+				_ = s.DestroySession()
 				s.abortUnauthorized()
 				return
 			}
@@ -134,7 +134,7 @@ func (s *BaseController) Prepare() {
 			s.hasClientID = true
 			s.Data["isAdmin"] = false
 			s.Data["username"] = s.GetSession("username")
-			s.CheckUserAuth()
+			s.checkUserAuth()
 			s.Ctx.Input.SetData("client_id", clientID)
 			s.Ctx.Input.SetParam("client_id", strconv.Itoa(clientID))
 		} else {
@@ -154,7 +154,6 @@ func (s *BaseController) Prepare() {
 	s.Data["allow_user_change_username"], _ = beego.AppConfig.Bool("allow_user_change_username")
 }
 
-// 加载模板
 func (s *BaseController) display(tpl ...string) {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	var tplname string
@@ -180,20 +179,17 @@ func (s *BaseController) display(tpl ...string) {
 	s.TplName = tplname
 }
 
-// 错误
 func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
 }
 
-// getEscapeString
 func (s *BaseController) getEscapeString(key string) string {
 	return html.EscapeString(s.GetString(key))
 }
 
-// 去掉没有err返回值的int
-func (s *BaseController) GetIntNoErr(key string, def ...int) int {
+func (s *BaseController) getIntNoErr(key string, def ...int) int {
 	strv := s.Ctx.Input.Query(key)
 	if len(strv) == 0 && len(def) > 0 {
 		return def[0]
@@ -202,8 +198,7 @@ func (s *BaseController) GetIntNoErr(key string, def ...int) int {
 	return val
 }
 
-// 获取去掉错误的bool值
-func (s *BaseController) GetBoolNoErr(key string, def ...bool) bool {
+func (s *BaseController) getBoolNoErr(key string, def ...bool) bool {
 	strv := s.Ctx.Input.Query(key)
 	if len(strv) == 0 && len(def) > 0 {
 		return def[0]
@@ -212,30 +207,26 @@ func (s *BaseController) GetBoolNoErr(key string, def ...bool) bool {
 	return val
 }
 
-// ajax正确返回
-func (s *BaseController) AjaxOk(str string) {
+func (s *BaseController) ajaxOk(str string) {
 	s.Data["json"] = ajax(str, 1)
-	s.ServeJSON()
+	_ = s.ServeJSON()
 	s.StopRun()
 }
 
-// ajax错误返回
-func (s *BaseController) AjaxErr(str string) {
+func (s *BaseController) ajaxErr(str string) {
 	s.Data["json"] = ajax(str, 0)
-	s.ServeJSON()
+	_ = s.ServeJSON()
 	s.StopRun()
 }
 
-// 组装ajax
 func ajax(str string, status int) map[string]interface{} {
-	json := make(map[string]interface{})
-	json["status"] = status
-	json["msg"] = str
-	return json
+	return map[string]interface{}{
+		"status": status,
+		"msg":    str,
+	}
 }
 
-// ajax table返回
-func (s *BaseController) AjaxTable(list interface{}, cnt int, recordsTotal int, kwargs map[string]interface{}) {
+func (s *BaseController) ajaxTable(list interface{}, cnt int, recordsTotal int, kwargs map[string]interface{}) {
 	json := make(map[string]interface{})
 	json["rows"] = list
 	json["total"] = recordsTotal
@@ -247,25 +238,24 @@ func (s *BaseController) AjaxTable(list interface{}, cnt int, recordsTotal int, 
 		}
 	}
 	s.Data["json"] = json
-	s.ServeJSON()
+	_ = s.ServeJSON()
 	s.StopRun()
 }
 
-// ajax table参数
-func (s *BaseController) GetAjaxParams() (start, limit int) {
-	return s.GetIntNoErr("offset"), s.GetIntNoErr("limit")
+func (s *BaseController) getAjaxParams() (start, limit int) {
+	return s.getIntNoErr("offset"), s.getIntNoErr("limit")
 }
 
-func (s *BaseController) SetInfo(name string) {
+func (s *BaseController) setInfo(name string) {
 	s.Data["name"] = name
 }
 
-func (s *BaseController) SetType(name string) {
+func (s *BaseController) setType(name string) {
 	s.Data["type"] = name
 }
 
-func (s *BaseController) CheckUserAuth() {
-	clientID, ok := s.CurrentClientID()
+func (s *BaseController) checkUserAuth() {
+	clientID, ok := s.currentClientIDVal()
 	if !ok {
 		s.abortUnauthorized()
 		return
@@ -276,7 +266,7 @@ func (s *BaseController) CheckUserAuth() {
 		case "list":
 			return
 		case "getclient", "edit":
-			if id := s.GetIntNoErr("id"); id != clientID {
+			if id := s.getIntNoErr("id"); id != clientID {
 				s.abortForbidden("forbidden")
 				return
 			}
@@ -289,12 +279,12 @@ func (s *BaseController) CheckUserAuth() {
 		case "index", "help", "tcp", "udp", "socks5", "http", "file", "secret", "p2p", "host":
 			return
 		case "all", "gettunnel", "hostlist", "add", "addhost":
-			if reqCID := s.GetIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {
+			if reqCID := s.getIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {
 				s.abortForbidden("forbidden")
 				return
 			}
 		case "getonetunnel", "edit", "stop", "del", "start":
-			id := s.GetIntNoErr("id")
+			id := s.getIntNoErr("id")
 			if id <= 0 {
 				s.abortForbidden("forbidden")
 				return
@@ -310,13 +300,13 @@ func (s *BaseController) CheckUserAuth() {
 				return
 			}
 			if s.actionName == "edit" && s.Ctx.Request.Method != http.MethodGet {
-				if reqCID := s.GetIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {
+				if reqCID := s.getIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {
 					s.abortForbidden("forbidden")
 					return
 				}
 			}
 		case "gethost", "delhost", "edithost":
-			id := s.GetIntNoErr("id")
+			id := s.getIntNoErr("id")
 			if id <= 0 {
 				s.abortForbidden("forbidden")
 				return
@@ -332,7 +322,7 @@ func (s *BaseController) CheckUserAuth() {
 				return
 			}
 			if s.actionName == "edithost" && s.Ctx.Request.Method != http.MethodGet {
-				if reqCID := s.GetIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {
+				if reqCID := s.getIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {
 					s.abortForbidden("forbidden")
 					return
 				}

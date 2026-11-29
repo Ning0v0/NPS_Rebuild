@@ -86,18 +86,17 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	cfgPass := beego.AppConfig.DefaultString("web_password", "")
 
 	var auth bool
+	var isAdmin bool
+	var loginClientID int
+	var loginUsername string
 	if !explicit {
 		if cfgUser == "" && cfgPass == "" {
-			self.SetSession("isAdmin", true)
-			self.DelSession("clientId")
-			self.DelSession("username")
+			isAdmin = true
 			auth = true
 		}
 	} else {
 		if crypt.ConstantTimeEqual(username, cfgUser) && ((cfgUser == "" && cfgPass == "") || (cfgPass != "" && crypt.CheckPassword(cfgPass, password))) {
-			self.SetSession("isAdmin", true)
-			self.DelSession("clientId")
-			self.DelSession("username")
+			isAdmin = true
 			auth = true
 			if server.Bridge != nil {
 				server.Bridge.Register.Store(common.GetIpByAddr(ip), now.Add(2*time.Hour))
@@ -120,9 +119,9 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 				auth = true
 			}
 			if auth {
-				self.SetSession("isAdmin", false)
-				self.SetSession("clientId", v.Id)
-				self.SetSession("username", v.WebUserName)
+				isAdmin = false
+				loginClientID = v.Id
+				loginUsername = v.WebUserName
 				return false
 			}
 			return true
@@ -130,8 +129,18 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	}
 
 	if auth {
-		self.SetSession("auth", true)
-		self.SetSession("csrf_token", crypt.GetRandomString(32))
+		self.Ctx.ResponseWriter.Header().Del("Set-Cookie")
+		_ = self.SessionRegenerateID()
+		_ = self.SetSession("auth", true)
+		_ = self.SetSession("isAdmin", isAdmin)
+		if isAdmin {
+			_ = self.DelSession("clientId")
+			_ = self.DelSession("username")
+		} else {
+			_ = self.SetSession("clientId", loginClientID)
+			_ = self.SetSession("username", loginUsername)
+		}
+		_ = self.SetSession("csrf_token", crypt.GetRandomString(32))
 		ipRecordMu.Lock()
 		delete(ipRecord, ip)
 		ipRecordMu.Unlock()
@@ -167,7 +176,7 @@ func (self *LoginController) Register() {
 	}
 	username := self.GetString("username")
 	password := self.GetString("password")
-	if username == "" || password == "" || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
+	if username == "" || password == "" || len(username) > 64 || len(password) > 72 || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "please check your input"}
 		self.ServeJSON()
 		return

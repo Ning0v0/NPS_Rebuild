@@ -179,7 +179,47 @@ func (s *DbUtils) IsHostExist(h *Host) bool {
 	return exist
 }
 
+// IsValidHostPattern rejects empty hosts and unsafe wildcard patterns such as "*" or "*a*".
+// Wildcards are only permitted in standard DNS prefix form "*.example.com".
+func IsValidHostPattern(pattern string) bool {
+	pattern = strings.TrimSpace(strings.ToLower(pattern))
+	if pattern == "" || strings.ContainsAny(pattern, " \t\r\n/\\") {
+		return false
+	}
+	if !strings.Contains(pattern, "*") {
+		return true
+	}
+	if !strings.HasPrefix(pattern, "*.") {
+		return false
+	}
+	base := strings.TrimPrefix(pattern, "*.")
+	if base == "" || strings.Contains(base, "*") || strings.HasPrefix(base, ".") || strings.HasSuffix(base, ".") || !strings.Contains(base, ".") {
+		return false
+	}
+	return true
+}
+
+// MatchHost matches reqHost against an exact host or standard wildcard pattern ("*.example.com").
+func MatchHost(pattern, reqHost string) bool {
+	pattern = strings.TrimSpace(strings.ToLower(pattern))
+	reqHost = strings.TrimSpace(strings.ToLower(reqHost))
+	if pattern == "" || reqHost == "" {
+		return false
+	}
+	if !strings.Contains(pattern, "*") {
+		return pattern == reqHost
+	}
+	if !IsValidHostPattern(pattern) {
+		return false
+	}
+	suffix := pattern[1:] // ".example.com"
+	return len(reqHost) > len(suffix) && strings.HasSuffix(reqHost, suffix)
+}
+
 func (s *DbUtils) NewHost(t *Host) error {
+	if !IsValidHostPattern(t.Host) {
+		return errors.New("invalid host pattern")
+	}
 	if t.Location == "" {
 		t.Location = "/"
 	}
@@ -348,13 +388,7 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 		if v.Scheme != "all" && v.Scheme != r.URL.Scheme {
 			return true
 		}
-		tmpHost := v.Host
-		if strings.Contains(tmpHost, "*") {
-			tmpHost = strings.Replace(tmpHost, "*", "", -1)
-			if strings.Contains(host, tmpHost) {
-				hosts = append(hosts, v)
-			}
-		} else if v.Host == host {
+		if MatchHost(v.Host, host) {
 			hosts = append(hosts, v)
 		}
 		return true

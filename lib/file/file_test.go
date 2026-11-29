@@ -119,3 +119,18 @@ func TestJsonDbLegacyMigrationAndSpecialSeparator(t *testing.T) {
 	}
 	defer c2.Rate.Stop()
 }
+
+func TestHostWildcardValidationAndMatching(t *testing.T) {
+	if IsValidHostPattern("*") || IsValidHostPattern("*a*") || IsValidHostPattern("*.") || IsValidHostPattern("*.com") {
+		t.Fatal("unsafe wildcard host patterns must be rejected")
+	}
+	if !IsValidHostPattern("*.example.com") || !IsValidHostPattern("api.example.com") {
+		t.Fatal("valid host patterns must be accepted")
+	}
+	if !MatchHost("*.example.com", "sub.example.com") || !MatchHost("*.example.com", "a.b.example.com") {
+		t.Fatal("expected wildcard subdomain match")
+	}
+	if MatchHost("*.example.com", "example.com") || MatchHost("*.example.com", "evil-example.com") || MatchHost("*.example.com", "example.com.attacker.org") {
+		t.Fatal("wildcard must not match apex, prefix-spoofed, or suffix-spoofed hosts")
+	}
+}

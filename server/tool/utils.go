@@ -49,7 +49,7 @@ func TestServerPort(p int, m string) (b bool) {
 	if m == "p2p" || m == "secret" {
 		return true
 	}
-	if p > 65535 || p < 0 {
+	if p > 65535 || p < 1 {
 		return false
 	}
 	if len(ports) != 0 {

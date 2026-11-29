@@ -506,6 +506,86 @@ func GetDashboardData() map[string]interface{} {
 	return data
 }
 
+// GetUserDashboardData returns dashboard metrics scoped strictly to a single non-admin client.
+func GetUserDashboardData(clientID int) map[string]interface{} {
+	data := make(map[string]interface{})
+	data["version"] = version.VERSION
+	data["clientCount"] = 1
+	data["clientOnlineCount"] = 0
+	data["tcpCount"] = 0
+	data["load"] = "{}"
+	data["cpu"] = float64(0)
+	data["swap_mem"] = float64(0)
+	data["virtual_mem"] = float64(0)
+	data["io_send"] = uint64(0)
+	data["io_recv"] = uint64(0)
+
+	var in, out int64
+	if c, err := file.GetDb().GetClient(clientID); err == nil && c != nil {
+		if Bridge != nil {
+			if _, ok := Bridge.Client.Load(c.Id); ok {
+				data["clientOnlineCount"] = 1
+			}
+		} else if c.IsConnect {
+			data["clientOnlineCount"] = 1
+		}
+		data["tcpCount"] = int(c.NowConn)
+	}
+
+	var hostCount, tcp, udp, secret, socks5, p2p, httpCnt int
+	file.GetDb().JsonDb.Hosts.Range(func(_, value interface{}) bool {
+		h := value.(*file.Host)
+		if h.Client != nil && h.Client.Id == clientID {
+			hostCount++
+			if h.Flow != nil {
+				hin, hout := h.Flow.Snapshot()
+				in += hin
+				out += hout
+			}
+		}
+		return true
+	})
+	file.GetDb().JsonDb.Tasks.Range(func(_, value interface{}) bool {
+		t := value.(*file.Tunnel)
+		if t.Client == nil || t.Client.Id != clientID {
+			return true
+		}
+		if t.Flow != nil {
+			tin, tout := t.Flow.Snapshot()
+			in += tin
+			out += tout
+		}
+		switch t.Mode {
+		case "tcp":
+			tcp++
+		case "socks5":
+			socks5++
+		case "httpProxy":
+			httpCnt++
+		case "udp":
+			udp++
+		case "p2p":
+			p2p++
+		case "secret":
+			secret++
+		}
+		return true
+	})
+	data["hostCount"] = hostCount
+	data["inletFlowCount"] = int(in)
+	data["exportFlowCount"] = int(out)
+	data["tcpC"] = tcp
+	data["udpCount"] = udp
+	data["socks5Count"] = socks5
+	data["httpProxyCount"] = httpCnt
+	data["secretCount"] = secret
+	data["p2pCount"] = p2p
+	data["bridgeType"] = beego.AppConfig.DefaultString("bridge_type", "")
+	data["httpProxyPort"] = beego.AppConfig.DefaultString("http_proxy_port", "")
+	data["httpsProxyPort"] = beego.AppConfig.DefaultString("https_proxy_port", "")
+	return data
+}
+
 func flowSession(m time.Duration) {
 	stopCh := getServerStopCh()
 	ticker := time.NewTicker(m)
