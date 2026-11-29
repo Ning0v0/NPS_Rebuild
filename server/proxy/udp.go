@@ -14,6 +14,12 @@ import (
 	"github.com/beego/beego/v2/core/logs"
 )
 
+type udpSession struct {
+	ready  chan struct{}
+	target io.ReadWriteCloser
+	err    error
+}
+
 type UdpModeServer struct {
 	BaseServer
 	addrMap  sync.Map
@@ -28,9 +34,8 @@ func NewUdpModeServer(bridge *bridge.Bridge, task *file.Tunnel) *UdpModeServer {
 	return s
 }
 
-//开始
+// Start listens for incoming UDP datagrams and tunnels each source address through NPS.
 func (s *UdpModeServer) Start() error {
-	var err error
 	if s.task.ServerIp == "" {
 		s.task.ServerIp = "0.0.0.0"
 	}
@@ -60,44 +65,62 @@ func (s *UdpModeServer) Start() error {
 }
 
 func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
-	if v, ok := s.addrMap.Load(addr.String()); ok {
-		clientConn, ok := v.(io.ReadWriteCloser)
-		if ok {
-			clientConn.Write(data)
+	addrKey := addr.String()
+	sess := &udpSession{ready: make(chan struct{})}
+	if existing, loaded := s.addrMap.LoadOrStore(addrKey, sess); loaded {
+		ex := existing.(*udpSession)
+		<-ex.ready
+		if ex.err == nil && ex.target != nil {
+			_, _ = ex.target.Write(data)
 			s.task.Flow.Add(int64(len(data)), 0)
 		}
-	} else {
-		if err := s.CheckFlowAndConnNum(s.task.Client); err != nil {
-			logs.Warn("client id %d, task id %d,error %s, when udp connection", s.task.Client.Id, s.task.Id, err.Error())
+		return
+	}
+
+	if err := s.CheckFlowAndConnNum(s.task.Client); err != nil {
+		sess.err = err
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		logs.Warn("client id %d, task id %d,error %s, when udp connection", s.task.Client.Id, s.task.Id, err.Error())
+		return
+	}
+	defer s.task.Client.AddConn()
+
+	link := conn.NewLink(common.CONN_UDP, s.task.Target.TargetStr, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, addrKey, s.task.Target.LocalProxy)
+	clientConn, err := s.bridge.SendLinkInfo(s.task.Client.Id, link, s.task)
+	if err != nil {
+		sess.err = err
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		return
+	}
+	target := conn.GetConn(clientConn, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, s.task.Client.Rate, true)
+	sess.target = target
+	close(sess.ready)
+	defer func() {
+		s.addrMap.Delete(addrKey)
+		_ = target.Close()
+	}()
+
+	_, _ = target.Write(data)
+	s.task.Flow.Add(int64(len(data)), 0)
+
+	buf := common.BufPoolUdp.Get().([]byte)
+	defer common.BufPoolUdp.Put(buf)
+	for {
+		_ = clientConn.SetReadDeadline(time.Now().Add(time.Minute * 10))
+		n, err := target.Read(buf)
+		if err != nil {
+			logs.Warn(err)
 			return
 		}
-		defer s.task.Client.AddConn()
-		link := conn.NewLink(common.CONN_UDP, s.task.Target.TargetStr, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, addr.String(), s.task.Target.LocalProxy)
-		if clientConn, err := s.bridge.SendLinkInfo(s.task.Client.Id, link, s.task); err != nil {
-			return
-		} else {
-			target := conn.GetConn(clientConn, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, nil, true)
-			s.addrMap.Store(addr.String(), target)
-			defer target.Close()
-
-			target.Write(data)
-
-			buf := common.BufPoolUdp.Get().([]byte)
-			defer common.BufPoolUdp.Put(buf)
-
-			s.task.Flow.Add(int64(len(data)), 0)
-			for {
-				clientConn.SetReadDeadline(time.Now().Add(time.Minute * 10))
-				if n, err := target.Read(buf); err != nil {
-					s.addrMap.Delete(addr.String())
-					logs.Warn(err)
-					return
-				} else {
-					s.listener.WriteTo(buf[:n], addr)
-					s.task.Flow.Add(0, int64(n))
-				}
-			}
+		s.mu.Lock()
+		l := s.listener
+		s.mu.Unlock()
+		if l != nil {
+			_, _ = l.WriteTo(buf[:n], addr)
 		}
+		s.task.Flow.Add(0, int64(n))
 	}
 }
 

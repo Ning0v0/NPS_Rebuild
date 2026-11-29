@@ -24,6 +24,7 @@ const (
 	muxPing            int32 = -1
 	maximumSegmentSize       = poolSizeWindow
 	maximumWindowSize        = 1 << 27 // 128M max sliding window
+	maxMuxStreams            = 10000
 )
 
 type Mux struct {
@@ -245,6 +246,11 @@ func (s *Mux) readSession() {
 			s.bw.SetCopySize(l)
 			switch pack.flag {
 			case muxNewConn:
+				if s.connMap.Size() >= maxMuxStreams {
+					s.sendInfo(muxNewConnFail, pack.id, nil)
+					muxPack.Put(pack)
+					continue
+				}
 				connection := NewConn(pack.id, s)
 				s.newConnQueue.Push(connection)
 				muxPack.Put(pack)

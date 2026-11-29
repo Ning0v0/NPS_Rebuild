@@ -241,3 +241,19 @@ func TestCloseBeforeStartDoesNotPanic(t *testing.T) {
 		t.Fatalf("Sock5ModeServer.Close: %v", err)
 	}
 }
+
+func TestP2PServerDropsUnknownUnauthenticatedKeys(t *testing.T) {
+	file.InitDbForTest(t.TempDir())
+	srv := NewP2PServer(0)
+	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 40000}
+
+	srv.handleP2P(addr, "forgedkey1*#*p2pp")
+	srv.handleP2P(addr, "forgedkey2*#*p2pv")
+
+	srv.p2pMu.Lock()
+	n := len(srv.p2p)
+	srv.p2pMu.Unlock()
+	if n != 0 {
+		t.Fatalf("expected 0 p2p entries for unauthenticated keys, got %d", n)
+	}
+}

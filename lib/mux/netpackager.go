@@ -122,6 +122,12 @@ func (Self *muxPackager) Pack(writer io.Writer) (err error) {
 
 func (Self *muxPackager) UnPack(reader io.Reader) (n uint16, err error) {
 	Self.buf = windowBuff.Get()
+	defer func() {
+		if Self.buf != nil {
+			windowBuff.Put(Self.buf)
+			Self.buf = nil
+		}
+	}()
 	Self.buf = Self.buf[0:13]
 	l, err := io.ReadFull(reader, Self.buf[:5])
 	if err != nil {
@@ -135,13 +141,20 @@ func (Self *muxPackager) UnPack(reader io.Reader) (n uint16, err error) {
 		var m uint16
 		Self.content = windowBuff.Get() // need Get a window buf from pool
 		m, err = Self.basePackager.UnPack(reader)
+		if err != nil {
+			windowBuff.Put(Self.content)
+			Self.content = nil
+			return
+		}
 		n += m
 	case muxMsgSendOk:
 		l, err = io.ReadFull(reader, Self.buf[5:13])
+		if err != nil {
+			return
+		}
 		Self.window = binary.LittleEndian.Uint64(Self.buf[5:13])
 		n += uint16(l) // uint64
 	}
-	windowBuff.Put(Self.buf)
 	return
 }
 

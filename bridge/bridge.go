@@ -78,6 +78,75 @@ type Bridge struct {
 	stopOnce       sync.Once
 	listenerMu     sync.Mutex
 	listener       net.Listener
+	authFailMu     sync.Mutex
+	authFails      map[string]*authFailRecord
+}
+
+const (
+	bridgeMaxAuthFails      = 20
+	bridgeAuthFailWindow    = time.Minute
+	bridgeMaxTrackedFailIPs = 10000
+)
+
+type authFailRecord struct {
+	count    int
+	lastFail time.Time
+}
+
+func (s *Bridge) isBridgeIPBlocked(remoteAddr string) bool {
+	ip := common.GetIpByAddr(remoteAddr)
+	now := time.Now()
+	s.authFailMu.Lock()
+	defer s.authFailMu.Unlock()
+	if s.authFails == nil {
+		return false
+	}
+	rec, ok := s.authFails[ip]
+	if !ok {
+		return false
+	}
+	if now.Sub(rec.lastFail) >= bridgeAuthFailWindow {
+		delete(s.authFails, ip)
+		return false
+	}
+	return rec.count >= bridgeMaxAuthFails
+}
+
+func (s *Bridge) recordBridgeAuthFail(remoteAddr string) {
+	ip := common.GetIpByAddr(remoteAddr)
+	now := time.Now()
+	s.authFailMu.Lock()
+	defer s.authFailMu.Unlock()
+	if s.authFails == nil {
+		s.authFails = make(map[string]*authFailRecord)
+	}
+	if len(s.authFails) >= bridgeMaxTrackedFailIPs {
+		for k, v := range s.authFails {
+			if now.Sub(v.lastFail) >= bridgeAuthFailWindow {
+				delete(s.authFails, k)
+			}
+		}
+		if len(s.authFails) >= bridgeMaxTrackedFailIPs {
+			return
+		}
+	}
+	if rec, ok := s.authFails[ip]; ok {
+		if now.Sub(rec.lastFail) >= bridgeAuthFailWindow {
+			rec.count = 1
+		} else {
+			rec.count++
+		}
+		rec.lastFail = now
+	} else {
+		s.authFails[ip] = &authFailRecord{count: 1, lastFail: now}
+	}
+}
+
+func (s *Bridge) clearBridgeAuthFail(remoteAddr string) {
+	ip := common.GetIpByAddr(remoteAddr)
+	s.authFailMu.Lock()
+	delete(s.authFails, ip)
+	s.authFailMu.Unlock()
 }
 
 func NewTunnel(tunnelPort int, tunnelType string, ipVerify bool, runList *sync.Map, disconnectTime int) *Bridge {
@@ -218,6 +287,11 @@ func (s *Bridge) verifySuccess(c *conn.Conn) {
 }
 
 func (s *Bridge) cliProcess(c *conn.Conn) {
+	if s.isBridgeIPBlocked(c.Conn.RemoteAddr().String()) {
+		logs.Warn("bridge auth rate limit exceeded for %s", c.Conn.RemoteAddr())
+		s.verifyError(c)
+		return
+	}
 	c.SetReadDeadlineBySecond(10)
 	//read test flag
 	if _, err := c.GetShortContent(3); err != nil {
@@ -252,9 +326,11 @@ func (s *Bridge) cliProcess(c *conn.Conn) {
 	id, err := file.GetDb().GetIdByVerifyKey(string(buf), c.Conn.RemoteAddr().String())
 	if err != nil {
 		logs.Info("Current client connection validation error, close this client:", c.Conn.RemoteAddr())
+		s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
 		s.verifyError(c)
 		return
 	}
+	s.clearBridgeAuthFail(c.Conn.RemoteAddr().String())
 	s.verifySuccess(c)
 	if flag, err := c.ReadFlag(); err == nil {
 		s.typeDeal(flag, c, id, string(vs))

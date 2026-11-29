@@ -40,7 +40,9 @@ func (Self *windowBufferPool) Get() (buf []byte) {
 }
 
 func (Self *windowBufferPool) Put(x []byte) {
-	//trace(x, "put")
+	if cap(x) < poolSizeWindow {
+		return
+	}
 	Self.pool.Put(x[:poolSizeWindow]) // make buf to full
 }
 

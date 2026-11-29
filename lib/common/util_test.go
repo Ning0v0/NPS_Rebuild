@@ -1,7 +1,9 @@
 package common
 
 import (
+	"bytes"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -101,5 +103,33 @@ func TestIPv6AndModernDomainAndHeaderParsing(t *testing.T) {
 	parsed, err := ParseStr("url=https://example.com/?a=1&b=2")
 	if err != nil || parsed != "url=https://example.com/?a=1&b=2" {
 		t.Fatalf("ParseStr corrupted ampersand: %q (err=%v)", parsed, err)
+	}
+}
+
+func TestReadUDPDatagramMalformedNoPanicAndIPv6(t *testing.T) {
+	// 1. Oversized Rsv=0xffff used to trigger slice bounds panic
+	oversized := []byte{0xff, 0xff, 0x00, ipV4, 127, 0, 0, 1, 0, 80}
+	if _, err := ReadUDPDatagram(bytes.NewReader(oversized)); err == nil {
+		t.Fatal("expected error for oversized Rsv UDP datagram")
+	}
+	// 2. Truncated IPv4 datagram (6 bytes < hlen 10) used to panic with negative makeslice len
+	truncated := []byte{0x00, 0x00, 0x00, ipV4, 127, 0}
+	if _, err := ReadUDPDatagram(bytes.NewReader(truncated)); err == nil {
+		t.Fatal("expected error for truncated UDP datagram")
+	}
+	// 3. Valid IPv6 round-trip
+	udpAddr := &net.UDPAddr{IP: net.ParseIP("::1"), Port: 5353}
+	socksAddr := ToSocksAddr(udpAddr)
+	if socksAddr.Type != ipV6 {
+		t.Fatalf("expected ipV6 type, got %d", socksAddr.Type)
+	}
+	var buf bytes.Buffer
+	orig := NewUDPDatagram(NewUDPHeader(0, 0, socksAddr), []byte("dns-query"))
+	if err := orig.Write(&buf); err != nil {
+		t.Fatalf("Write UDPDatagram: %v", err)
+	}
+	got, err := ReadUDPDatagram(&buf)
+	if err != nil || string(got.Data) != "dns-query" || got.Header.Addr.Port != 5353 {
+		t.Fatalf("ReadUDPDatagram round-trip failed: %+v (%v)", got, err)
 	}
 }

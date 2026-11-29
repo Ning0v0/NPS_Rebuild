@@ -158,3 +158,21 @@ allow_multi_ip = false
 	_ = clientSide.Close()
 	<-done
 }
+
+func TestBridgeAuthRateLimit(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+	peer := "203.0.113.5:55555"
+	for i := 0; i < bridgeMaxAuthFails; i++ {
+		if b.isBridgeIPBlocked(peer) {
+			t.Fatalf("blocked prematurely at attempt %d", i)
+		}
+		b.recordBridgeAuthFail(peer)
+	}
+	if !b.isBridgeIPBlocked(peer) {
+		t.Fatal("expected IP to be blocked after reaching bridgeMaxAuthFails")
+	}
+	b.clearBridgeAuthFail(peer)
+	if b.isBridgeIPBlocked(peer) {
+		t.Fatal("expected IP to be unblocked after clearBridgeAuthFail")
+	}
+}

@@ -7,40 +7,53 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/beego/beego/v2/core/logs"
+)
+
+const (
+	maxP2PEntries         = 1024
+	maxP2PVisitorWaiters  = 256
+	p2pEntryTTL           = 30 * time.Second
 )
 
 type P2PServer struct {
 	BaseServer
-	p2pPort  int
-	p2pMu    sync.Mutex
-	p2p      map[string]*p2p
-	listener *net.UDPConn
+	p2pPort    int
+	p2pMu      sync.Mutex
+	p2p        map[string]*p2p
+	waiterSem  chan struct{}
+	listenerMu sync.Mutex
+	listener   *net.UDPConn
 }
 
 type p2p struct {
 	mu           sync.Mutex
 	visitorAddr  *net.UDPAddr
 	providerAddr *net.UDPAddr
+	updatedAt    time.Time
 }
 
 func NewP2PServer(p2pPort int) *P2PServer {
 	return &P2PServer{
-		p2pPort: p2pPort,
-		p2p:     make(map[string]*p2p),
+		p2pPort:   p2pPort,
+		p2p:       make(map[string]*p2p),
+		waiterSem: make(chan struct{}, maxP2PVisitorWaiters),
 	}
 }
 
 func (s *P2PServer) Start() error {
 	logs.Info("start p2p server port", s.p2pPort)
-	var err error
-	s.listener, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: s.p2pPort})
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: s.p2pPort})
 	if err != nil {
 		return err
 	}
+	s.listenerMu.Lock()
+	s.listener = l
+	s.listenerMu.Unlock()
 	for {
 		buf := common.BufPoolUdp.Get().([]byte)
-		n, addr, err := s.listener.ReadFromUDP(buf)
+		n, addr, err := l.ReadFromUDP(buf)
 		if err != nil {
 			common.BufPoolUdp.Put(buf)
 			if strings.Contains(err.Error(), "use of closed network connection") {
@@ -55,23 +68,63 @@ func (s *P2PServer) Start() error {
 	return nil
 }
 
+func (s *P2PServer) Close() error {
+	s.listenerMu.Lock()
+	l := s.listener
+	s.listenerMu.Unlock()
+	if l != nil {
+		return l.Close()
+	}
+	return nil
+}
+
+func (s *P2PServer) pruneExpiredLocked(now time.Time) {
+	for k, v := range s.p2p {
+		v.mu.Lock()
+		expired := now.Sub(v.updatedAt) > p2pEntryTTL
+		v.mu.Unlock()
+		if expired {
+			delete(s.p2p, k)
+		}
+	}
+}
+
 func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 	arr := strings.Split(str, common.CONN_DATA_SEQ)
-	if len(arr) < 2 {
+	if len(arr) < 2 || arr[0] == "" {
 		return
 	}
+	// Reject packets whose password digest does not match an active P2P task (prevents unauthenticated OOM/DoS).
+	task := file.GetDb().GetTaskByMd5Password(arr[0])
+	if task == nil || !task.Status || task.Mode != "p2p" {
+		return
+	}
+
+	now := time.Now()
 	s.p2pMu.Lock()
+	s.pruneExpiredLocked(now)
 	v, ok := s.p2p[arr[0]]
 	if !ok {
-		v = new(p2p)
+		if len(s.p2p) >= maxP2PEntries {
+			s.p2pMu.Unlock()
+			return
+		}
+		v = &p2p{updatedAt: now}
 		s.p2p[arr[0]] = v
 	}
 	s.p2pMu.Unlock()
 
 	logs.Trace("new p2p connection ,role %s , password %s ,local address %s", arr[1], arr[0], addr.String())
 	if arr[1] == common.WORK_P2P_VISITOR {
+		select {
+		case s.waiterSem <- struct{}{}:
+			defer func() { <-s.waiterSem }()
+		default:
+			return
+		}
 		v.mu.Lock()
 		v.visitorAddr = addr
+		v.updatedAt = time.Now()
 		v.mu.Unlock()
 		for i := 20; i > 0; i-- {
 			v.mu.Lock()
@@ -79,8 +132,13 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 			visitor := v.visitorAddr
 			v.mu.Unlock()
 			if provider != nil {
-				_, _ = s.listener.WriteTo([]byte(provider.String()), visitor)
-				_, _ = s.listener.WriteTo([]byte(visitor.String()), provider)
+				s.listenerMu.Lock()
+				l := s.listener
+				s.listenerMu.Unlock()
+				if l != nil {
+					_, _ = l.WriteTo([]byte(provider.String()), visitor)
+					_, _ = l.WriteTo([]byte(visitor.String()), provider)
+				}
 				break
 			}
 			time.Sleep(time.Second)
@@ -88,9 +146,10 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 		s.p2pMu.Lock()
 		delete(s.p2p, arr[0])
 		s.p2pMu.Unlock()
-	} else {
+	} else if arr[1] == common.WORK_P2P_PROVIDER {
 		v.mu.Lock()
 		v.providerAddr = addr
+		v.updatedAt = time.Now()
 		v.mu.Unlock()
 	}
 }

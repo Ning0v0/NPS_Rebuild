@@ -39,3 +39,57 @@ func TestPortMux_Close(t *testing.T) {
 		t.Fatal("Accept did not unblock after PortMux.Close")
 	}
 }
+
+func TestPortConnSmallBufferReadAndCaseInsensitiveHost(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	// Verify PortConn.Read with small buffer slices rs[pConn.start:] instead of repeating rs[0:]
+	pc := newPortConn(c2, []byte("ABCDEFGH"), false)
+	chunk := make([]byte, 3)
+	n1, err := pc.Read(chunk)
+	if err != nil || string(chunk[:n1]) != "ABC" {
+		t.Fatalf("first read = %q (%v)", string(chunk[:n1]), err)
+	}
+	n2, err := pc.Read(chunk)
+	if err != nil || string(chunk[:n2]) != "DEF" {
+		t.Fatalf("second read = %q (%v), want DEF", string(chunk[:n2]), err)
+	}
+	n3, err := pc.Read(chunk)
+	if err != nil || string(chunk[:n3]) != "GH" {
+		t.Fatalf("third read = %q (%v), want GH", string(chunk[:n3]), err)
+	}
+
+	// Verify PortMux routes uppercase HOST: to managerConn
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ephemeral port: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	pMux := NewPortMux(port, "admin.example.com")
+	defer pMux.Close()
+
+	mgrDone := make(chan net.Conn, 1)
+	go func() {
+		if mc, err := pMux.GetManagerListener().Accept(); err == nil {
+			mgrDone <- mc
+		}
+	}()
+
+	cli, err := net.DialTimeout("tcp", pMux.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial pmux: %v", err)
+	}
+	defer cli.Close()
+	_, _ = cli.Write([]byte("GET / HTTP/1.1\r\nHOST: ADMIN.EXAMPLE.COM:8080\r\n\r\n"))
+
+	select {
+	case mc := <-mgrDone:
+		_ = mc.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected uppercase HOST header to route to manager listener")
+	}
+}

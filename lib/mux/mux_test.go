@@ -109,3 +109,12 @@ func TestLatencyCounter(t *testing.T) {
 		t.Fatalf("unexpected updated latency: %v", v2)
 	}
 }
+
+func TestWindowBufferPoolShortSliceNoPanic(t *testing.T) {
+	windowBuff.Put([]byte("short"))
+	buf := windowBuff.Get()
+	if len(buf) != poolSizeWindow {
+		t.Fatalf("expected poolSizeWindow (%d), got %d", poolSizeWindow, len(buf))
+	}
+	windowBuff.Put(buf)
+}

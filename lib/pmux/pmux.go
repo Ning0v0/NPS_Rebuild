@@ -18,16 +18,18 @@ import (
 )
 
 const (
-	HTTP_GET        = 716984
-	HTTP_POST       = 807983
-	HTTP_HEAD       = 726965
-	HTTP_PUT        = 808585
-	HTTP_DELETE     = 686976
-	HTTP_CONNECT    = 677978
-	HTTP_OPTIONS    = 798084
-	HTTP_TRACE      = 848265
-	CLIENT          = 848384
-	ACCEPT_TIME_OUT = 10 * time.Second
+	HTTP_GET           = 716984
+	HTTP_POST          = 807983
+	HTTP_HEAD          = 726965
+	HTTP_PUT           = 808585
+	HTTP_DELETE        = 686976
+	HTTP_CONNECT       = 677978
+	HTTP_OPTIONS       = 798084
+	HTTP_TRACE         = 848265
+	CLIENT             = 848384
+	ACCEPT_TIME_OUT    = 10 * time.Second
+	maxPmuxHeaderLines = 100
+	maxPmuxHeaderBytes = 16 << 10
 )
 
 type PortMux struct {
@@ -83,10 +85,11 @@ func (pMux *PortMux) Start() error {
 }
 
 func (pMux *PortMux) process(conn net.Conn) {
-	// Recognition according to different signs
-	// read 3 byte
+	// Guard against Slowloris / unbounded header flooding during protocol sniffing
+	_ = conn.SetReadDeadline(time.Now().Add(ACCEPT_TIME_OUT))
 	buf := make([]byte, 3)
 	if n, err := io.ReadFull(conn, buf); err != nil || n != 3 {
+		_ = conn.Close()
 		return
 	}
 	var ch chan *PortConn
@@ -94,32 +97,45 @@ func (pMux *PortMux) process(conn net.Conn) {
 	var buffer bytes.Buffer
 	var readMore = false
 	switch common.BytesToNum(buf) {
-	case HTTP_CONNECT, HTTP_DELETE, HTTP_GET, HTTP_HEAD, HTTP_OPTIONS, HTTP_POST, HTTP_PUT, HTTP_TRACE: //http and manager
+	case HTTP_CONNECT, HTTP_DELETE, HTTP_GET, HTTP_HEAD, HTTP_OPTIONS, HTTP_POST, HTTP_PUT, HTTP_TRACE: // http and manager
 		buffer.Reset()
-		r := bufio.NewReader(conn)
+		r := bufio.NewReader(io.LimitReader(conn, maxPmuxHeaderBytes))
 		buffer.Write(buf)
-		for {
-			b, _, err := r.ReadLine()
-			if err != nil {
-				logs.Warn("read line error", err.Error())
-				conn.Close()
-				break
+		for lines := 0; lines < maxPmuxHeaderLines; lines++ {
+			b, isPrefix, err := r.ReadLine()
+			if err != nil || isPrefix {
+				if err != nil {
+					logs.Warn("read line error", err.Error())
+				}
+				_ = conn.Close()
+				return
 			}
 			buffer.Write(b)
-			buffer.Write([]byte("\r\n"))
-			if strings.Index(string(b), "Host:") == 0 || strings.Index(string(b), "host:") == 0 {
-				// Remove host and space effects
-				str := strings.Replace(string(b), "Host:", "", -1)
-				str = strings.Replace(str, "host:", "", -1)
-				str = strings.TrimSpace(str)
-				// Determine whether it is the same as the manager domain name
-				if common.GetIpByAddr(str) == pMux.managerHost {
+			buffer.WriteString("\r\n")
+			if buffer.Len() > maxPmuxHeaderBytes {
+				_ = conn.Close()
+				return
+			}
+			if len(b) == 0 {
+				// Reached end of HTTP headers without a Host header; route to httpConn
+				ch = pMux.httpConn
+				if buffered, _ := r.Peek(r.Buffered()); len(buffered) > 0 {
+					buffer.Write(buffered)
+				}
+				rs = buffer.Bytes()
+				break
+			}
+			line := string(b)
+			if len(line) >= 5 && strings.EqualFold(line[:5], "host:") {
+				hostVal := strings.TrimSpace(line[5:])
+				if strings.EqualFold(common.GetIpByAddr(hostVal), pMux.managerHost) && pMux.managerHost != "" {
 					ch = pMux.managerConn
 				} else {
 					ch = pMux.httpConn
 				}
-				b, _ := r.Peek(r.Buffered())
-				buffer.Write(b)
+				if buffered, _ := r.Peek(r.Buffered()); len(buffered) > 0 {
+					buffer.Write(buffered)
+				}
 				rs = buffer.Bytes()
 				break
 			}
@@ -134,6 +150,7 @@ func (pMux *PortMux) process(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	_ = conn.SetReadDeadline(time.Time{})
 	if len(rs) == 0 {
 		rs = buf
 	}

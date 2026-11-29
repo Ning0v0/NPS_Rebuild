@@ -45,44 +45,70 @@ func (addr *Addr) String() string {
 }
 
 func (addr *Addr) Decode(b []byte) error {
+	if len(b) < 1 {
+		return errors.New("decode error: empty buffer")
+	}
 	addr.Type = b[0]
 	pos := 1
 	switch addr.Type {
 	case ipV4:
+		if len(b) < pos+net.IPv4len+2 {
+			return errors.New("decode error: truncated ipv4 address")
+		}
 		addr.Host = net.IP(b[pos : pos+net.IPv4len]).String()
 		pos += net.IPv4len
 	case ipV6:
+		if len(b) < pos+net.IPv6len+2 {
+			return errors.New("decode error: truncated ipv6 address")
+		}
 		addr.Host = net.IP(b[pos : pos+net.IPv6len]).String()
 		pos += net.IPv6len
 	case domainName:
+		if len(b) < pos+1 {
+			return errors.New("decode error: missing domain length")
+		}
 		addrlen := int(b[pos])
 		pos++
+		if len(b) < pos+addrlen+2 {
+			return errors.New("decode error: truncated domain address")
+		}
 		addr.Host = string(b[pos : pos+addrlen])
 		pos += addrlen
 	default:
-		return errors.New("decode error")
+		return errors.New("decode error: unsupported address type")
 	}
 
-	addr.Port = binary.BigEndian.Uint16(b[pos:])
-
+	addr.Port = binary.BigEndian.Uint16(b[pos : pos+2])
 	return nil
 }
 
 func (addr *Addr) Encode(b []byte) (int, error) {
+	if len(b) < 7 {
+		return 0, errors.New("encode error: buffer too small")
+	}
 	b[0] = addr.Type
 	pos := 1
 	switch addr.Type {
 	case ipV4:
+		if len(b) < pos+net.IPv4len+2 {
+			return 0, errors.New("encode error: buffer too small for ipv4")
+		}
 		ip4 := net.ParseIP(addr.Host).To4()
 		if ip4 == nil {
 			ip4 = net.IPv4zero.To4()
 		}
 		pos += copy(b[pos:], ip4)
 	case domainName:
+		if len(addr.Host) > 255 || len(b) < pos+1+len(addr.Host)+2 {
+			return 0, errors.New("encode error: domain too long or buffer too small")
+		}
 		b[pos] = byte(len(addr.Host))
 		pos++
 		pos += copy(b[pos:], []byte(addr.Host))
 	case ipV6:
+		if len(b) < pos+net.IPv6len+2 {
+			return 0, errors.New("encode error: buffer too small for ipv6")
+		}
 		ip16 := net.ParseIP(addr.Host).To16()
 		if ip16 == nil {
 			ip16 = net.IPv6zero.To16()
@@ -93,7 +119,7 @@ func (addr *Addr) Encode(b []byte) (int, error) {
 		copy(b[pos:pos+4], net.IPv4zero.To4())
 		pos += 4
 	}
-	binary.BigEndian.PutUint16(b[pos:], addr.Port)
+	binary.BigEndian.PutUint16(b[pos:pos+2], addr.Port)
 	pos += 2
 
 	return pos, nil
@@ -110,9 +136,12 @@ func (h *UDPHeader) Write(w io.Writer) error {
 	if addr == nil {
 		addr = &Addr{}
 	}
-	length, _ := addr.Encode(b[3:])
+	length, err := addr.Encode(b[3:])
+	if err != nil {
+		return err
+	}
 
-	_, err := w.Write(b[:3+length])
+	_, err = w.Write(b[:3+length])
 	return err
 }
 
@@ -125,9 +154,6 @@ func ReadUDPDatagram(r io.Reader) (*UDPDatagram, error) {
 	b := BufPoolUdp.Get().([]byte)
 	defer BufPoolUdp.Put(b)
 
-	// when r is a streaming (such as TCP connection), we may read more than the required data,
-	// but we don't know how to handle it. So we use io.ReadFull to instead of io.ReadAtLeast
-	// to make sure that no redundant data will be discarded.
 	n, err := io.ReadFull(r, b[:5])
 	if err != nil {
 		return nil, err
@@ -150,16 +176,29 @@ func ReadUDPDatagram(r io.Reader) (*UDPDatagram, error) {
 	default:
 		return nil, errors.New("addr not support")
 	}
+	if hlen > len(b) {
+		return nil, errors.New("udp datagram header exceeds buffer size")
+	}
+
 	dlen := int(header.Rsv)
 	if dlen == 0 { // standard SOCKS5 UDP datagram
-		extra, err := io.ReadAll(r) // we assume no redundant data
+		extra, err := io.ReadAll(io.LimitReader(r, int64(len(b)-n+1)))
 		if err != nil {
 			return nil, err
 		}
+		if len(extra) > len(b)-n {
+			return nil, errors.New("udp datagram exceeds maximum buffer size")
+		}
 		copy(b[n:], extra)
-		n += len(extra) // total length
-		dlen = n - hlen // data length
+		n += len(extra)
+		if n < hlen {
+			return nil, errors.New("truncated udp datagram")
+		}
+		dlen = n - hlen
 	} else { // extended feature, for UDP over TCP, using reserved field as data length
+		if dlen < 0 || hlen+dlen > len(b) {
+			return nil, errors.New("udp datagram length out of bounds")
+		}
 		if _, err := io.ReadFull(r, b[n:hlen+dlen]); err != nil {
 			return nil, err
 		}
@@ -171,11 +210,10 @@ func ReadUDPDatagram(r io.Reader) (*UDPDatagram, error) {
 	}
 	data := make([]byte, dlen)
 	copy(data, b[hlen:n])
-	d := &UDPDatagram{
+	return &UDPDatagram{
 		Header: header,
 		Data:   data,
-	}
-	return d, nil
+	}, nil
 }
 
 func NewUDPDatagram(header *UDPHeader, data []byte) *UDPDatagram {
@@ -205,13 +243,17 @@ func (d *UDPDatagram) Write(w io.Writer) error {
 func ToSocksAddr(addr net.Addr) *Addr {
 	host := "0.0.0.0"
 	port := 0
+	var atyp uint8 = ipV4
 	if addr != nil {
 		h, p, _ := net.SplitHostPort(addr.String())
 		host = h
 		port, _ = strconv.Atoi(p)
+		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+			atyp = ipV6
+		}
 	}
 	return &Addr{
-		Type: ipV4,
+		Type: atyp,
 		Host: host,
 		Port: uint16(port),
 	}
