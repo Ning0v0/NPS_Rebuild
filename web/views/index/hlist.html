@@ -135,7 +135,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    hosturl = safeHostUrl(row.Scheme, row.Host, row.Location)
+                    var hosturl = safeHostUrl(row.Scheme, row.Host, row.Location)
                     if (row.Client.IsConnect) {
                         return '<a href="' + escapeHtml(hosturl) + '" target="_blank" rel="noopener noreferrer"><span class="badge badge-primary" langtag="word-online"></span></a>'
                     } else {
@@ -150,10 +150,11 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    btn_group = '<div class="btn-group">'
-                    btn_group += "<a onclick=\"submitform('delete', '{{.web_base_url}}/index/delhost', {'id':" + row.Id
+                    var id = parseInt(row.Id, 10)
+                    var btn_group = '<div class="btn-group">'
+                    btn_group += "<a onclick=\"submitform('delete', '{{.web_base_url}}/index/delhost', {'id':" + id
                     btn_group += '})" class="btn btn-outline btn-danger"><i class="fa fa-trash"></i></a>'
-                    btn_group += '<a href="{{.web_base_url}}/index/edithost?id=' + row.Id
+                    btn_group += '<a href="{{.web_base_url}}/index/edithost?id=' + id
                     btn_group += '" class="btn btn-outline btn-success"><i class="fa fa-edit"></i></a></div>'
                     return btn_group
                 }

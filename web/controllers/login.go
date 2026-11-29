@@ -3,6 +3,7 @@ package controllers
 import (
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -299,12 +300,37 @@ func (self *LoginController) Register() {
 }
 
 func (self *LoginController) Out() {
-	// Block cross-site GET logout CSRF via Fetch Metadata header when present.
-	if fetchSite := strings.ToLower(self.Ctx.Input.Header("Sec-Fetch-Site")); fetchSite == "cross-site" {
-		self.Ctx.Output.SetStatus(http.StatusForbidden)
-		_ = self.Ctx.Output.Body([]byte("forbidden"))
-		self.StopRun()
-		return
+	if self.Ctx.Request.Method == http.MethodPost {
+		sessionToken, _ := self.GetSession("csrf_token").(string)
+		reqToken := self.Ctx.Input.Header("X-CSRF-Token")
+		if reqToken == "" {
+			reqToken = self.GetString("_csrf")
+		}
+		if sessionToken != "" && !crypt.ConstantTimeEqual(sessionToken, reqToken) {
+			self.Ctx.Output.SetStatus(http.StatusForbidden)
+			_ = self.Ctx.Output.Body([]byte("invalid csrf token"))
+			self.StopRun()
+			return
+		}
+	} else {
+		// Block cross-site GET logout CSRF via Fetch Metadata or cross-origin Referer/Origin.
+		if fetchSite := strings.ToLower(self.Ctx.Input.Header("Sec-Fetch-Site")); fetchSite == "cross-site" {
+			self.Ctx.Output.SetStatus(http.StatusForbidden)
+			_ = self.Ctx.Output.Body([]byte("forbidden"))
+			self.StopRun()
+			return
+		}
+		reqHost := strings.ToLower(self.Ctx.Request.Host)
+		for _, hdr := range []string{"Origin", "Referer"} {
+			if raw := self.Ctx.Input.Header(hdr); raw != "" {
+				if u, err := url.Parse(raw); err == nil && u.Host != "" && !strings.EqualFold(u.Host, reqHost) {
+					self.Ctx.Output.SetStatus(http.StatusForbidden)
+					_ = self.Ctx.Output.Body([]byte("forbidden"))
+					self.StopRun()
+					return
+				}
+			}
+		}
 	}
 	_ = self.DestroySession()
 	self.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)

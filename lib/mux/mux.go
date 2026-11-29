@@ -132,6 +132,7 @@ func (s *Mux) sendInfo(flag uint8, id int32, data interface{}) {
 	}
 	pack := muxPack.Get()
 	if err := pack.Set(flag, id, data); err != nil {
+		pack.releaseBuffers()
 		muxPack.Put(pack)
 		log.Println("mux: New Pack err", err)
 		_ = s.Close()
@@ -149,6 +150,7 @@ func (s *Mux) writeSession() {
 			pack := s.writeQueue.Pop()
 			if pack == nil || s.IsClosed() {
 				if pack != nil {
+					pack.releaseBuffers()
 					muxPack.Put(pack)
 				}
 				return
@@ -256,17 +258,20 @@ func (s *Mux) readSession() {
 				muxPack.Put(pack)
 				continue
 			case muxPingFlag:
-				s.sendInfo(muxPingReturn, muxPing, pack.content)
-				windowBuff.Put(pack.content)
+				if len(pack.content) > 0 {
+					s.sendInfo(muxPingReturn, muxPing, pack.content)
+				}
+				pack.releaseBuffers()
 				muxPack.Put(pack)
 				continue
 			case muxPingReturn:
 				select {
 				case s.pingCh <- pack.content:
+					pack.content = nil
 				case <-s.closedCh:
-					windowBuff.Put(pack.content)
+					pack.releaseBuffers()
 				default:
-					windowBuff.Put(pack.content)
+					pack.releaseBuffers()
 				}
 				muxPack.Put(pack)
 				continue
@@ -277,6 +282,7 @@ func (s *Mux) readSession() {
 					if err := s.newMsg(connection, pack); err != nil {
 						_ = connection.Close()
 					}
+					pack.content = nil
 					muxPack.Put(pack)
 					continue
 				case muxNewConnOk:
@@ -306,6 +312,7 @@ func (s *Mux) readSession() {
 					continue
 				}
 			}
+			pack.releaseBuffers()
 			muxPack.Put(pack)
 		}
 	}()
@@ -331,10 +338,8 @@ func (s *Mux) Close() error {
 		s.closed.Store(true)
 		close(s.closedCh)
 		s.connMap.Close()
-		_ = s.conn.SetDeadline(time.Now().Add(time.Second))
-		go func() {
-			_ = s.conn.Close()
-		}()
+		_ = s.conn.SetDeadline(time.Now())
+		_ = s.conn.Close()
 		s.release()
 	})
 	if alreadyClosed {
@@ -349,9 +354,7 @@ func (s *Mux) release() {
 		if pack == nil {
 			break
 		}
-		if pack.basePackager.content != nil {
-			windowBuff.Put(pack.basePackager.content)
-		}
+		pack.releaseBuffers()
 		muxPack.Put(pack)
 	}
 	for {
@@ -364,14 +367,20 @@ func (s *Mux) release() {
 }
 
 func (s *Mux) getId() (id int32) {
-	if (math.MaxInt32 - atomic.LoadInt32(&s.id)) < 10000 {
-		atomic.StoreInt32(&s.id, 0)
+	for attempts := 0; attempts < maxMuxStreams+16; attempts++ {
+		cur := atomic.LoadInt32(&s.id)
+		if cur >= math.MaxInt32-10000 {
+			atomic.CompareAndSwapInt32(&s.id, cur, 0)
+		}
+		id = atomic.AddInt32(&s.id, 1)
+		if id <= 0 {
+			continue
+		}
+		if _, ok := s.connMap.Get(id); !ok {
+			return id
+		}
 	}
-	id = atomic.AddInt32(&s.id, 1)
-	if _, ok := s.connMap.Get(id); ok {
-		return s.getId()
-	}
-	return
+	return atomic.AddInt32(&s.id, 1)
 }
 
 type bandwidth struct {

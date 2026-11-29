@@ -522,10 +522,22 @@ allow_ports = 20000-20010
 		t.Fatalf("expected 404 on /index/checkuserauth, got %d", autoRR.Code)
 	}
 
-	// 7. Cross-site logout CSRF via Sec-Fetch-Site: cross-site is rejected
+	// 7. Cross-site logout CSRF via Sec-Fetch-Site: cross-site, cross-origin Referer, or POST without valid CSRF is rejected
 	logoutRR := doReq(http.MethodGet, "/login/out", nil, cookies, map[string]string{"Sec-Fetch-Site": "cross-site"})
 	if logoutRR.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on cross-site /login/out, got %d", logoutRR.Code)
+	}
+	logoutRefRR := doReq(http.MethodGet, "/login/out", nil, cookies, map[string]string{"Referer": "https://evil.attacker.example/csrf"})
+	if logoutRefRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin Referer /login/out, got %d", logoutRefRR.Code)
+	}
+	logoutPostBadCSRF := doReq(http.MethodPost, "/login/out", url.Values{"_csrf": {"wrong-token"}}, cookies, nil)
+	if logoutPostBadCSRF.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on POST /login/out with wrong CSRF token, got %d", logoutPostBadCSRF.Code)
+	}
+	logoutPostOK := doReq(http.MethodPost, "/login/out", url.Values{"_csrf": {csrf["X-CSRF-Token"]}}, cookies, nil)
+	if logoutPostOK.Code != http.StatusFound {
+		t.Fatalf("expected 302 on POST /login/out with valid CSRF token, got %d", logoutPostOK.Code)
 	}
 }
 

@@ -154,3 +154,24 @@ func TestGetEnvMapPreservesEqualsAndHeaderSanitization(t *testing.T) {
 		t.Fatalf("invalid header name with spaces should be rejected")
 	}
 }
+
+func TestCheckAuthStrictBasicAndProxyFallbackAndFileExists(t *testing.T) {
+	// Reject non-Basic Authorization scheme (e.g. Bearer with valid base64 user:pass)
+	reqBearerOnly := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+	reqBearerOnly.Header.Set("Authorization", "Bearer dXNlcjpwYXNz") // user:pass
+	if CheckAuth(reqBearerOnly, "user", "pass") {
+		t.Fatal("CheckAuth must reject non-Basic Authorization scheme")
+	}
+
+	// Fallback to Proxy-Authorization when Authorization carries Bearer token for upstream API
+	reqDual := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+	reqDual.Header.Set("Authorization", "Bearer upstream-jwt-token")
+	reqDual.Header.Set("Proxy-Authorization", "Basic dXNlcjpwYXNz")
+	if !CheckAuth(reqDual, "user", "pass") {
+		t.Fatal("CheckAuth must fall back to Proxy-Authorization when Authorization is Bearer")
+	}
+
+	if FileExists("") || FileExists("/nonexistent/path/for/nps/test") {
+		t.Fatal("FileExists must return false for empty or nonexistent path")
+	}
+}

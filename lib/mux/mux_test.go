@@ -149,3 +149,32 @@ func TestWriteBandwidthZeroDurationNoInfAndWindowClamp(t *testing.T) {
 		t.Fatalf("expected 0 bandwidth on zero duration, got %v", got)
 	}
 }
+
+func TestZeroLengthPingFrameDoesNotCloseMuxAndGetIdWraparound(t *testing.T) {
+	c1, c2 := net.Pipe()
+	m := NewMux(c1, "tcp", 60)
+	defer m.Close()
+	defer c2.Close()
+
+	// Drain initial ping sent by m so c2 doesn't block
+	go func() {
+		_, _ = io.Copy(io.Discard, c2)
+	}()
+
+	// Send a malformed 0-length muxPingFlag frame: flag(1)=0, id(4)=-1, len(2)=0
+	zeroPing := []byte{byte(muxPingFlag), 0xff, 0xff, 0xff, 0xff, 0x00, 0x00}
+	if _, err := c2.Write(zeroPing); err != nil {
+		t.Fatalf("write zeroPing: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if m.IsClosed() {
+		t.Fatal("zero-length muxPingFlag frame must not kill Mux connection")
+	}
+
+	// Verify getId wraps cleanly near MaxInt32 without recursing or returning <=0
+	m.id = math.MaxInt32 - 5
+	id := m.getId()
+	if id <= 0 {
+		t.Fatalf("expected positive stream id after wraparound, got %d", id)
+	}
+}

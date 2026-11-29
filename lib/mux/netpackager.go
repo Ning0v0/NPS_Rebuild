@@ -102,6 +102,17 @@ func (Self *muxPackager) Set(flag uint8, id int32, content interface{}) (err err
 	return
 }
 
+func (Self *muxPackager) releaseBuffers() {
+	if Self.content != nil {
+		windowBuff.Put(Self.content)
+		Self.content = nil
+	}
+	if Self.buf != nil {
+		windowBuff.Put(Self.buf)
+		Self.buf = nil
+	}
+}
+
 func (Self *muxPackager) Pack(writer io.Writer) (err error) {
 	Self.buf = Self.buf[0:13]
 	Self.buf[0] = byte(Self.flag)
@@ -109,14 +120,20 @@ func (Self *muxPackager) Pack(writer io.Writer) (err error) {
 	switch Self.flag {
 	case muxNewMsg, muxNewMsgPart, muxPingFlag, muxPingReturn:
 		err = Self.basePackager.Pack(writer)
-		windowBuff.Put(Self.content)
+		if Self.content != nil {
+			windowBuff.Put(Self.content)
+			Self.content = nil
+		}
 	case muxMsgSendOk:
 		binary.LittleEndian.PutUint64(Self.buf[5:13], Self.window)
 		_, err = writer.Write(Self.buf[:13])
 	default:
 		_, err = writer.Write(Self.buf[:5])
 	}
-	windowBuff.Put(Self.buf)
+	if Self.buf != nil {
+		windowBuff.Put(Self.buf)
+		Self.buf = nil
+	}
 	return
 }
 

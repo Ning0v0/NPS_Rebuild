@@ -38,36 +38,42 @@ func GetHostByName(hostname string) string {
 	return ""
 }
 
+var (
+	domainCheckRe = regexp.MustCompile(`^(https?://)?([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+([a-zA-Z]{2,63}|xn--[a-zA-Z0-9\-]{2,59})(/)?$`)
+	extWordRe     = regexp.MustCompile(`(\w+)`)
+)
+
 // DomainCheck validates a hostname/domain including modern TLDs and punycode.
 func DomainCheck(domain string) bool {
 	if net.ParseIP(strings.Trim(domain, "[]")) != nil {
 		return false
 	}
-	const pattern = `^(https?://)?([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+([a-zA-Z]{2,63}|xn--[a-zA-Z0-9\-]{2,59})(/)?$`
-	match, _ := regexp.MatchString(pattern, domain)
-	return match
+	return domainCheckRe.MatchString(domain)
 }
 
-//Check if the Request request is validated
-func CheckAuth(r *http.Request, user, passwd string) bool {
-	s := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
-	if len(s) != 2 {
-		s = strings.SplitN(r.Header.Get("Proxy-Authorization"), " ", 2)
-		if len(s) != 2 {
-			return false
-		}
+func checkBasicHeader(headerVal, user, passwd string) bool {
+	s := strings.SplitN(strings.TrimSpace(headerVal), " ", 2)
+	if len(s) != 2 || !strings.EqualFold(s[0], "Basic") {
+		return false
 	}
-
-	b, err := base64.StdEncoding.DecodeString(s[1])
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s[1]))
 	if err != nil {
 		return false
 	}
-
 	pair := strings.SplitN(string(b), ":", 2)
 	if len(pair) != 2 {
 		return false
 	}
 	return crypt.ConstantTimeEqual(pair[0], user) && crypt.ConstantTimeEqual(pair[1], passwd)
+}
+
+// CheckAuth verifies HTTP Basic authentication via Authorization or Proxy-Authorization.
+// If Authorization uses another scheme (e.g. Bearer), it falls back to Proxy-Authorization.
+func CheckAuth(r *http.Request, user, passwd string) bool {
+	if checkBasicHeader(r.Header.Get("Authorization"), user, passwd) {
+		return true
+	}
+	return checkBasicHeader(r.Header.Get("Proxy-Authorization"), user, passwd)
 }
 
 //get bool by str
@@ -153,14 +159,13 @@ func ReadAllFromFile(filePath string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-// FileExists reports whether the named file or directory exists.
+// FileExists reports whether the named file or directory exists and is accessible.
 func FileExists(name string) bool {
-	if _, err := os.Stat(name); err != nil {
-		if os.IsNotExist(err) {
-			return false
-		}
+	if name == "" {
+		return false
 	}
-	return true
+	_, err := os.Stat(name)
+	return err == nil
 }
 
 //Judge whether the TCP port can open normally
@@ -435,11 +440,7 @@ func GeSynctMapLen(m *sync.Map) int {
 
 func GetExtFromPath(path string) string {
 	s := strings.Split(path, ".")
-	re, err := regexp.Compile(`(\w+)`)
-	if err != nil {
-		return ""
-	}
-	return string(re.Find([]byte(s[0])))
+	return string(extWordRe.Find([]byte(s[0])))
 }
 
 var (

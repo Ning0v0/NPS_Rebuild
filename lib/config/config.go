@@ -69,13 +69,13 @@ func NewConfig(path string) (c *Config, err error) {
 		nowContent := c.content[start:end]
 		titleName := getTitleContent(title)
 
-		if strings.HasPrefix(titleName, "secret") && !strings.Contains(nowContent, "mode") {
+		if strings.HasPrefix(titleName, "secret") && !sectionHasKey(nowContent, "mode") {
 			local := delLocalService(nowContent)
 			local.Type = "secret"
 			c.LocalServer = append(c.LocalServer, local)
 			continue
 		}
-		if strings.HasPrefix(titleName, "p2p") && !strings.Contains(nowContent, "mode") {
+		if strings.HasPrefix(titleName, "p2p") && !sectionHasKey(nowContent, "mode") {
 			local := delLocalService(nowContent)
 			local.Type = "p2p"
 			c.LocalServer = append(c.LocalServer, local)
@@ -89,7 +89,7 @@ func NewConfig(path string) (c *Config, err error) {
 		case "[common]":
 			c.CommonConfig = dealCommon(nowContent)
 		default:
-			if strings.Contains(nowContent, "host") {
+			if sectionHasKey(nowContent, "host") {
 				h := dealHost(nowContent)
 				h.Remark = titleName
 				c.Hosts = append(c.Hosts, h)
@@ -108,6 +108,22 @@ func NewConfig(path string) (c *Config, err error) {
 
 func getTitleContent(s string) string {
 	return strings.Trim(strings.TrimSpace(s), "[]")
+}
+
+func sectionHasKey(sectionContent, targetKey string) bool {
+	for _, line := range splitStr(sectionContent) {
+		if k, _, ok := splitKeyValue(line); ok && k == targetKey {
+			return true
+		}
+	}
+	return false
+}
+
+func nonNegativeConfigInt(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
 }
 
 func splitKeyValue(line string) (string, string, bool) {
@@ -159,17 +175,17 @@ func dealCommon(s string) *CommonConfig {
 		case "proxy_url":
 			c.ProxyUrl = val
 		case "rate_limit":
-			c.Client.RateLimit = common.GetIntNoErrByStr(val)
+			c.Client.RateLimit = nonNegativeConfigInt(common.GetIntNoErrByStr(val))
 		case "flow_limit":
-			c.Client.Flow.FlowLimit = int64(common.GetIntNoErrByStr(val))
+			c.Client.Flow.FlowLimit = int64(nonNegativeConfigInt(common.GetIntNoErrByStr(val)))
 		case "max_conn":
-			c.Client.MaxConn = common.GetIntNoErrByStr(val)
+			c.Client.MaxConn = nonNegativeConfigInt(common.GetIntNoErrByStr(val))
 		case "remark":
 			c.Client.Remark = val
 		case "pprof_addr":
 			common.InitPProfFromArg(val)
 		case "disconnect_timeout":
-			c.DisconnectTime = common.GetIntNoErrByStr(val)
+			c.DisconnectTime = nonNegativeConfigInt(common.GetIntNoErrByStr(val))
 		}
 	}
 	return c

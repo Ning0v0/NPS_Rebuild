@@ -40,14 +40,17 @@
                     <div class="dropdown profile-element">
                     {{if eq true .isAdmin}}
                         <span><i class="fa fa-user-cog fa-3x"></i></span>
-                        <span class="clear"> <span class="block m-t-xs"><strong class="font-bold" langtag="word-admin"></strong></span>
-                        <span class="text-muted text-xs block" langtag="word-system">
+                        <span class="clear">
+                            <span class="block m-t-xs"><strong class="font-bold" langtag="word-admin"></strong></span>
+                            <span class="text-muted text-xs block" langtag="word-system"></span>
+                        </span>
                     {{else}}
                         <span><i class="fa fa-user fa-3x"></i></span>
-                        <span class="clear"> <span class="block m-t-xs"><strong class="font-bold">{{.username}}</strong></span>
-                        <span class="text-muted text-xs block" langtag="word-user">
-                    {{end}}
+                        <span class="clear">
+                            <span class="block m-t-xs"><strong class="font-bold">{{.username}}</strong></span>
+                            <span class="text-muted text-xs block" langtag="word-user"></span>
                         </span>
+                    {{end}}
                     </div>
                     <div class="logo-element" langtag="application"></div>
                 </li>
@@ -92,7 +95,7 @@
                     <span class="nav-label" langtag="scheme-file"></span></a>
                 </li>
                 <li class="{{if eq "help" .menu}}active{{end}}">
-                    <a href="https://github.com/Ning0v0/NPS_Rebuild" target="_blank"><i class="fa fa-lightbulb fa-lg"></i>
+                    <a href="https://github.com/Ning0v0/NPS_Rebuild" target="_blank" rel="noopener noreferrer"><i class="fa fa-lightbulb fa-lg"></i>
                     <span class="nav-label" langtag="word-help"></span></a>
                 </li>
             </ul>
@@ -117,9 +120,12 @@
                         </span>
                     </li>
                     <li>
-                        <a href="{{.web_base_url}}/login/out">
-                            <i class="fa fa-sign-in-alt"></i><span langtag="word-logout"></span>
-                        </a>
+                        <form id="logout-form" method="post" action="{{.web_base_url}}/login/out" style="display:inline;">
+                            <input type="hidden" name="_csrf" value="{{.csrf_token}}">
+                            <a href="#" onclick="document.getElementById('logout-form').submit(); return false;">
+                                <i class="fa fa-sign-in-alt"></i><span langtag="word-logout"></span>
+                            </a>
+                        </form>
                     </li>
                 </ul>
             </nav>

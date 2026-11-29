@@ -103,3 +103,48 @@ header_X-Token=a=b=c&d=e
 		t.Fatalf("unexpected HeaderChange: %q", cfg.Hosts[0].HeaderChange)
 	}
 }
+
+func TestSectionClassificationIgnoresSubstringsInValuesAndComments(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "npc_classify.conf")
+	body := `
+[common]
+server_addr=127.0.0.1:8024
+conn_type=tcp
+vkey=vkey123
+rate_limit=-10
+flow_limit=-5
+max_conn=-3
+disconnect_timeout=-1
+
+[tcp_with_host_word]
+# target host comment should NOT make this a Host section
+mode=tcp
+server_port=19001
+target_addr=myhost.internal:80
+
+[secret_local]
+# mode comment should NOT turn local secret into a remote tunnel
+password=mysecret
+local_port=19002
+`
+	if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	cfg, err := NewConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("NewConfig failed: %v", err)
+	}
+	if len(cfg.Hosts) != 0 {
+		t.Fatalf("expected 0 hosts, got %d (%+v)", len(cfg.Hosts), cfg.Hosts)
+	}
+	if len(cfg.Tasks) != 1 || cfg.Tasks[0].Mode != "tcp" || cfg.Tasks[0].Target.TargetStr != "myhost.internal:80" {
+		t.Fatalf("expected 1 tcp task, got %+v", cfg.Tasks)
+	}
+	if len(cfg.LocalServer) != 1 || cfg.LocalServer[0].Type != "secret" || cfg.LocalServer[0].Port != 19002 {
+		t.Fatalf("expected 1 local secret server, got %+v", cfg.LocalServer)
+	}
+	if cfg.CommonConfig.Client.RateLimit != 0 || cfg.CommonConfig.Client.Flow.FlowLimit != 0 || cfg.CommonConfig.Client.MaxConn != 0 || cfg.CommonConfig.DisconnectTime != 0 {
+		t.Fatalf("expected negative config quotas clamped to 0: %+v", cfg.CommonConfig)
+	}
+}
