@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
-	"github.com/astaxie/beego/logs"
+	"github.com/beego/beego/v2/core/logs"
 	"github.com/pkg/errors"
 )
 

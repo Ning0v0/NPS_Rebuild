@@ -137,14 +137,14 @@ WantedBy=multi-user.target
 
 func UpdateNps() {
 	destPath := downloadLatest("server")
-	//复制文件到对应目录
+	defer os.RemoveAll(destPath)
 	copyStaticFile(destPath, "nps")
 	fmt.Println("Update completed, please restart")
 }
 
 func UpdateNpc() {
 	destPath := downloadLatest("client")
-	//复制文件到对应目录
+	defer os.RemoveAll(destPath)
 	copyStaticFile(destPath, "npc")
 	fmt.Println("Update completed, please restart")
 }
@@ -188,20 +188,15 @@ func downloadLatest(bin string) string {
 	if resp.StatusCode != http.StatusOK {
 		log.Fatalf("unexpected download status: %s", resp.Status)
 	}
-	destPath, err := unpackit.Unpack(resp.Body, "")
+	destDir, err := os.MkdirTemp("", "nps-update-*")
 	if err != nil {
 		log.Fatal(err)
 	}
-	if bin == "server" {
-		destPath = strings.Replace(destPath, "/web", "", -1)
-		destPath = strings.Replace(destPath, `\web`, "", -1)
-		destPath = strings.Replace(destPath, "/views", "", -1)
-		destPath = strings.Replace(destPath, `\views`, "", -1)
-	} else {
-		destPath = strings.Replace(destPath, `\conf`, "", -1)
-		destPath = strings.Replace(destPath, "/conf", "", -1)
+	if err := unpackit.Unpack(resp.Body, destDir); err != nil {
+		_ = os.RemoveAll(destDir)
+		log.Fatal(err)
 	}
-	return destPath
+	return destDir
 }
 
 func copyStaticFile(srcPath, bin string) string {

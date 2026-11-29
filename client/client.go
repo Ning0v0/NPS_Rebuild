@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/astaxie/beego/logs"
-	"github.com/xtaci/kcp-go"
+	"github.com/beego/beego/v2/core/logs"
+	kcp "github.com/xtaci/kcp-go/v5"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/config"

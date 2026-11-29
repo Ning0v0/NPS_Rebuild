@@ -15,8 +15,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
-	"github.com/astaxie/beego"
-	"github.com/astaxie/beego/logs"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/core/logs"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
@@ -31,7 +31,7 @@ var (
 
 // InitFromCsv initializes tasks from database files.
 func InitFromCsv() {
-	if vkey := beego.AppConfig.String("public_vkey"); vkey != "" {
+	if vkey := beego.AppConfig.DefaultString("public_vkey", ""); vkey != "" {
 		c := file.NewClient(vkey, true, true)
 		_ = file.GetDb().NewClient(c)
 		RunList.Store(c.Id, nil)
@@ -78,7 +78,7 @@ func DealBridgeTask() {
 
 // StartNewServer starts bridge, p2p listeners, and main proxy mode.
 func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeDisconnect int) {
-	Bridge = bridge.NewTunnel(bridgePort, bridgeType, common.GetBoolByStr(beego.AppConfig.String("ip_limit")), &RunList, bridgeDisconnect)
+	Bridge = bridge.NewTunnel(bridgePort, bridgeType, common.GetBoolByStr(beego.AppConfig.DefaultString("ip_limit", "")), &RunList, bridgeDisconnect)
 	go func() {
 		if err := Bridge.StartTunnel(); err != nil {
 			logs.Error("start server bridge error", err)
@@ -353,7 +353,7 @@ func GetDashboardData() map[string]interface{} {
 	data["version"] = version.VERSION
 	data["hostCount"] = common.GeSynctMapLen(&file.GetDb().JsonDb.Hosts)
 	data["clientCount"] = common.GeSynctMapLen(&file.GetDb().JsonDb.Clients)
-	if beego.AppConfig.String("public_vkey") != "" {
+	if beego.AppConfig.DefaultString("public_vkey", "") != "" {
 		data["clientCount"] = data["clientCount"].(int) - 1
 	}
 	dealClientData()
@@ -399,14 +399,14 @@ func GetDashboardData() map[string]interface{} {
 	data["httpProxyCount"] = http
 	data["secretCount"] = secret
 	data["p2pCount"] = p2p
-	data["bridgeType"] = beego.AppConfig.String("bridge_type")
-	data["httpProxyPort"] = beego.AppConfig.String("http_proxy_port")
-	data["httpsProxyPort"] = beego.AppConfig.String("https_proxy_port")
-	data["ipLimit"] = beego.AppConfig.String("ip_limit")
-	data["flowStoreInterval"] = beego.AppConfig.String("flow_store_interval")
-	data["serverIp"] = beego.AppConfig.String("p2p_ip")
-	data["p2pPort"] = beego.AppConfig.String("p2p_port")
-	data["logLevel"] = beego.AppConfig.String("log_level")
+	data["bridgeType"] = beego.AppConfig.DefaultString("bridge_type", "")
+	data["httpProxyPort"] = beego.AppConfig.DefaultString("http_proxy_port", "")
+	data["httpsProxyPort"] = beego.AppConfig.DefaultString("https_proxy_port", "")
+	data["ipLimit"] = beego.AppConfig.DefaultString("ip_limit", "")
+	data["flowStoreInterval"] = beego.AppConfig.DefaultString("flow_store_interval", "")
+	data["serverIp"] = beego.AppConfig.DefaultString("p2p_ip", "")
+	data["p2pPort"] = beego.AppConfig.DefaultString("p2p_port", "")
+	data["logLevel"] = beego.AppConfig.DefaultString("log_level", "")
 	tcpCount := 0
 
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
@@ -422,7 +422,7 @@ func GetDashboardData() map[string]interface{} {
 	if loads, err := load.Avg(); err == nil && loads != nil {
 		data["load"] = loads.String()
 	} else {
-		data["load"] = ""
+		data["load"] = "{}"
 	}
 	if len(cpuPercet) > 0 {
 		data["cpu"] = math.Round(cpuAll / float64(len(cpuPercet)))

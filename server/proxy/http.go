@@ -19,7 +19,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
-	"github.com/astaxie/beego/logs"
+	"github.com/beego/beego/v2/core/logs"
 )
 
 type httpServer struct {

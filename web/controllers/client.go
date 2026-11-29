@@ -6,7 +6,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
 	"github.com/Ning0v0/NPS_Rebuild/server"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 type ClientController struct {
@@ -60,7 +60,7 @@ func (s *ClientController) List() {
 	cmd := make(map[string]interface{})
 	ip := s.Ctx.Request.Host
 	cmd["ip"] = common.GetIpByAddr(ip)
-	cmd["bridgeType"] = beego.AppConfig.String("bridge_type")
+	cmd["bridgeType"] = beego.AppConfig.DefaultString("bridge_type", "")
 	if server.Bridge != nil {
 		cmd["bridgePort"] = server.Bridge.TunnelPort
 	}
@@ -162,7 +162,7 @@ func (s *ClientController) Edit() {
 	}
 	webUserName := s.getEscapeString("web_username")
 	if webUserName != "" {
-		if webUserName == beego.AppConfig.String("web_username") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
+		if webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
 			s.AjaxErr("web login username duplicate, please reset")
 			return
 		}

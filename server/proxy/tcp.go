@@ -12,8 +12,9 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
-	"github.com/astaxie/beego"
-	"github.com/astaxie/beego/logs"
+	"github.com/beego/beego/v2/core/logs"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/server/web/session"
 )
 
 type TunnelModeServer struct {
@@ -67,15 +68,40 @@ func (s *WebServer) Start() error {
 	beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly = false
 	beego.BConfig.WebConfig.Session.SessionEnableSidInURLQuery = false
 	beego.BConfig.WebConfig.Session.SessionEnableSidInHTTPHeader = false
-	beego.SetStaticPath(beego.AppConfig.String("web_base_url")+"/static", filepath.Join(common.GetRunPath(), "web", "static"))
-	beego.SetViewsPath(filepath.Join(common.GetRunPath(), "web", "views"))
+	beego.BConfig.WebConfig.Session.SessionCookieSameSite = http.SameSiteLaxMode
+	beego.SetStaticPath(beego.AppConfig.DefaultString("web_base_url", "")+"/static", filepath.Join(common.GetRunPath(), "web", "static"))
+	viewsPath := filepath.Join(common.GetRunPath(), "web", "views")
+	beego.SetViewsPath(viewsPath)
+	if err := beego.AddViewPath(viewsPath); err != nil {
+		logs.Warn("add view path error: %v", err)
+	}
 	err := errors.New("Web management startup failure ")
 	var l net.Listener
 	if l, err = connection.GetWebManagerListener(); err == nil {
-		beego.InitBeforeHTTPRun()
-		if beego.AppConfig.String("web_open_ssl") == "true" {
-			keyPath := beego.AppConfig.String("web_key_file")
-			certPath := beego.AppConfig.String("web_cert_file")
+		openSSL := beego.AppConfig.DefaultString("web_open_ssl", "") == "true"
+		sessConf := &session.ManagerConfig{
+			CookieName:              beego.BConfig.WebConfig.Session.SessionName,
+			EnableSetCookie:         beego.BConfig.WebConfig.Session.SessionAutoSetCookie,
+			Gclifetime:              beego.BConfig.WebConfig.Session.SessionGCMaxLifetime,
+			Secure:                  openSSL,
+			CookieLifeTime:          beego.BConfig.WebConfig.Session.SessionCookieLifeTime,
+			ProviderConfig:          filepath.ToSlash(beego.BConfig.WebConfig.Session.SessionProviderConfig),
+			DisableHTTPOnly:         beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly,
+			Domain:                  beego.BConfig.WebConfig.Session.SessionDomain,
+			EnableSidInHTTPHeader:   beego.BConfig.WebConfig.Session.SessionEnableSidInHTTPHeader,
+			SessionNameInHTTPHeader: beego.BConfig.WebConfig.Session.SessionNameInHTTPHeader,
+			EnableSidInURLQuery:     beego.BConfig.WebConfig.Session.SessionEnableSidInURLQuery,
+			CookieSameSite:          beego.BConfig.WebConfig.Session.SessionCookieSameSite,
+			SessionIDPrefix:         beego.BConfig.WebConfig.Session.SessionIDPrefix,
+		}
+		if beego.GlobalSessions, err = session.NewManager(beego.BConfig.WebConfig.Session.SessionProvider, sessConf); err != nil {
+			return err
+		}
+		go beego.GlobalSessions.GC()
+		beego.BeeApp.Handlers.Init()
+		if openSSL {
+			keyPath := beego.AppConfig.DefaultString("web_key_file", "")
+			certPath := beego.AppConfig.DefaultString("web_cert_file", "")
 			err = http.ServeTLS(l, beego.BeeApp.Handlers, certPath, keyPath)
 		} else {
 			err = http.Serve(l, beego.BeeApp.Handlers)

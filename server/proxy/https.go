@@ -11,8 +11,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
-	"github.com/astaxie/beego"
-	"github.com/astaxie/beego/logs"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/core/logs"
 	"github.com/pkg/errors"
 )
 
@@ -40,8 +40,8 @@ func (https *HttpsServer) Start() error {
 		})
 	} else {
 		//start the default listener
-		certFile := beego.AppConfig.String("https_default_cert_file")
-		keyFile := beego.AppConfig.String("https_default_key_file")
+		certFile := beego.AppConfig.DefaultString("https_default_cert_file", "")
+		keyFile := beego.AppConfig.DefaultString("https_default_key_file", "")
 		if common.FileExists(certFile) && common.FileExists(keyFile) {
 			l := NewHttpsListener(https.listener)
 			https.NewHttps(l, certFile, keyFile)

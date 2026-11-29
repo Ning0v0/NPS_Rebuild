@@ -2,11 +2,11 @@ package routers
 
 import (
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 func Init() {
-	web_base_url := beego.AppConfig.String("web_base_url")
+	web_base_url := beego.AppConfig.DefaultString("web_base_url", "")
 	if len(web_base_url) > 0 {
 		ns := beego.NewNamespace(web_base_url,
 			beego.NSRouter("/", &controllers.IndexController{}, "*:Index"),

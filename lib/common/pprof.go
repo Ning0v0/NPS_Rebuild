@@ -1,15 +1,15 @@
 package common
 
 import (
-	"github.com/astaxie/beego"
-	"github.com/astaxie/beego/logs"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/core/logs"
 	"net/http"
 	_ "net/http/pprof"
 )
 
 func InitPProfFromFile() {
-	ip := beego.AppConfig.String("pprof_ip")
-	p := beego.AppConfig.String("pprof_port")
+	ip := beego.AppConfig.DefaultString("pprof_ip", "")
+	p := beego.AppConfig.DefaultString("pprof_port", "")
 	if len(ip) > 0 && len(p) > 0 && IsPort(p) {
 		runPProf(ip + ":" + p)
 	}

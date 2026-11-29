@@ -5,7 +5,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
-	"github.com/astaxie/beego/logs"
+	"github.com/beego/beego/v2/core/logs"
 )
 
 var cl *client.TRPClient

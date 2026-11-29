@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
@@ -41,7 +41,7 @@ func GetServerStatusSnapshots() []map[string]interface{} {
 }
 
 func InitAllowPort() {
-	p := beego.AppConfig.String("allow_ports")
+	p := beego.AppConfig.DefaultString("allow_ports", "")
 	ports = common.GetPorts(p)
 }
 

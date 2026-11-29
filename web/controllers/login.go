@@ -10,7 +10,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 type LoginController struct {
@@ -37,7 +37,7 @@ func clientRemoteIP(remoteAddr string) string {
 
 func (self *LoginController) Index() {
 	// Try login implicitly only if explicitly configured with empty web_username and web_password.
-	webBaseUrl := beego.AppConfig.String("web_base_url")
+	webBaseUrl := beego.AppConfig.DefaultString("web_base_url", "")
 	if self.doLogin("", "", false) {
 		self.Redirect(webBaseUrl+"/index/index", http.StatusFound)
 		self.StopRun()
@@ -82,8 +82,8 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	}
 	ipRecordMu.Unlock()
 
-	cfgUser := beego.AppConfig.String("web_username")
-	cfgPass := beego.AppConfig.String("web_password")
+	cfgUser := beego.AppConfig.DefaultString("web_username", "")
+	cfgPass := beego.AppConfig.DefaultString("web_password", "")
 
 	var auth bool
 	if !explicit {
@@ -156,7 +156,7 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 
 func (self *LoginController) Register() {
 	if self.Ctx.Request.Method == http.MethodGet {
-		self.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
+		self.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 		self.TplName = "login/register.html"
 		return
 	}
@@ -167,7 +167,7 @@ func (self *LoginController) Register() {
 	}
 	username := self.GetString("username")
 	password := self.GetString("password")
-	if username == "" || password == "" || username == "user" || username == beego.AppConfig.String("web_username") {
+	if username == "" || password == "" || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "please check your input"}
 		self.ServeJSON()
 		return
@@ -196,7 +196,7 @@ func (self *LoginController) Register() {
 
 func (self *LoginController) Out() {
 	self.DestroySession()
-	self.Redirect(beego.AppConfig.String("web_base_url")+"/login/index", http.StatusFound)
+	self.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)
 }
 
 func clearExpiredIPRecordsLocked(now time.Time) {

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 func TestGetTunnelDealClientDataAndDashboard(t *testing.T) {

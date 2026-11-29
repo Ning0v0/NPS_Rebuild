@@ -11,7 +11,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 type BaseController struct {
@@ -50,7 +50,7 @@ func (s *BaseController) abortUnauthorized() {
 		s.Data["json"] = map[string]interface{}{"status": 0, "msg": "unauthorized"}
 		s.ServeJSON()
 	} else {
-		s.Redirect(beego.AppConfig.String("web_base_url")+"/login/index", http.StatusFound)
+		s.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)
 	}
 	s.StopRun()
 }
@@ -71,7 +71,7 @@ func (s *BaseController) abortForbidden(msg string) {
 
 // Prepare validates authentication, CSRF tokens, and multi-user authorization.
 func (s *BaseController) Prepare() {
-	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
+	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	controllerName, actionName := s.GetControllerAndAction()
 	if strings.HasSuffix(controllerName, "Controller") {
 		s.controllerName = strings.ToLower(controllerName[0 : len(controllerName)-len("Controller")])
@@ -86,7 +86,7 @@ func (s *BaseController) Prepare() {
 	// Requires auth_key to be non-empty in configuration.
 	md5Key := s.GetString("auth_key")
 	timestamp := s.GetIntNoErr("timestamp")
-	configKey := beego.AppConfig.String("auth_key")
+	configKey := beego.AppConfig.DefaultString("auth_key", "")
 	if isValidAPIAuth(md5Key, timestamp, configKey, time.Now().Unix()) {
 		s.apiAuthed = true
 		s.isAdminUser = true
@@ -156,7 +156,7 @@ func (s *BaseController) Prepare() {
 
 // 加载模板
 func (s *BaseController) display(tpl ...string) {
-	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
+	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	var tplname string
 	if s.Data["menu"] == nil {
 		s.Data["menu"] = s.actionName
@@ -168,21 +168,21 @@ func (s *BaseController) display(tpl ...string) {
 	}
 	ip := s.Ctx.Request.Host
 	s.Data["ip"] = common.GetIpByAddr(ip)
-	s.Data["bridgeType"] = beego.AppConfig.String("bridge_type")
+	s.Data["bridgeType"] = beego.AppConfig.DefaultString("bridge_type", "")
 	if common.IsWindows() {
 		s.Data["win"] = ".exe"
 	}
 	if server.Bridge != nil {
 		s.Data["p"] = server.Bridge.TunnelPort
 	}
-	s.Data["proxyPort"] = beego.AppConfig.String("hostPort")
+	s.Data["proxyPort"] = beego.AppConfig.DefaultString("hostPort", "")
 	s.Layout = "public/layout.html"
 	s.TplName = tplname
 }
 
 // 错误
 func (s *BaseController) error() {
-	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
+	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
 }

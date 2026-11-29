@@ -18,7 +18,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	"github.com/Ning0v0/NPS_Rebuild/web/routers"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/server/web/session"
 )
 
 func setupTestWebApp(t *testing.T, confBody string) string {
@@ -38,6 +39,7 @@ func setupTestWebApp(t *testing.T, confBody string) string {
 	beego.BConfig.WebConfig.Session.SessionOn = true
 	beego.BConfig.WebConfig.Session.SessionName = "nps_test_session"
 	beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly = false
+	beego.BConfig.WebConfig.Session.SessionCookieSameSite = http.SameSiteLaxMode
 	// Point views path to repo web/views
 	wd, err := os.Getwd()
 	if err != nil {
@@ -45,11 +47,24 @@ func setupTestWebApp(t *testing.T, confBody string) string {
 	}
 	viewsPath := filepath.Clean(filepath.Join(wd, "..", "views"))
 	beego.SetViewsPath(viewsPath)
+	_ = beego.AddViewPath(viewsPath)
 
 	// Re-initialize router cleanly
-	beego.BeeApp = beego.NewApp()
+	beego.BeeApp = beego.NewHttpSever()
 	routers.Init()
-	beego.InitBeforeHTTPRun()
+	beego.BeeApp.Handlers.Init()
+	if beego.GlobalSessions == nil {
+		sessConf := &session.ManagerConfig{
+			CookieName:      beego.BConfig.WebConfig.Session.SessionName,
+			EnableSetCookie: beego.BConfig.WebConfig.Session.SessionAutoSetCookie,
+			Gclifetime:      beego.BConfig.WebConfig.Session.SessionGCMaxLifetime,
+			DisableHTTPOnly: beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly,
+			CookieSameSite:  beego.BConfig.WebConfig.Session.SessionCookieSameSite,
+		}
+		if beego.GlobalSessions, err = session.NewManager("memory", sessConf); err != nil {
+			t.Fatalf("session.NewManager: %v", err)
+		}
+	}
 
 	file.InitDbForTest(tmp)
 	return tmp
@@ -250,6 +265,12 @@ auth_crypt_key = customkey1234567
 	}
 	db.JsonDb.Hosts.Store(h11.Id, h11)
 
+	// Verify login page template renders cleanly under Beego v2
+	loginPageRR := doReq(http.MethodGet, "/login/index", nil, nil, nil)
+	if loginPageRR.Code != http.StatusOK || !strings.Contains(loginPageRR.Body.String(), "/login/verify") {
+		t.Fatalf("expected 200 on GET /login/index, got %d", loginPageRR.Code)
+	}
+
 	// Log in as alice (clientId=10)
 	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{
 		"username": {"alice"},
@@ -264,7 +285,11 @@ auth_crypt_key = customkey1234567
 		t.Fatal("expected session cookie on login")
 	}
 
-	// Fetch a protected GET page to obtain CSRF token from <meta name="csrf-token">
+	// Fetch dashboard and client list GET pages to verify Beego v2 templates + CSRF token meta tag
+	dashRR := doReq(http.MethodGet, "/index/index", nil, cookies, nil)
+	if dashRR.Code != http.StatusOK || !strings.Contains(dashRR.Body.String(), "csrf-token") {
+		t.Fatalf("expected 200 on GET /index/index, got %d", dashRR.Code)
+	}
 	pageRR := doReq(http.MethodGet, "/client/list", nil, cookies, nil)
 	if pageRR.Code != http.StatusOK {
 		t.Fatalf("expected 200 on GET /client/list, got %d", pageRR.Code)

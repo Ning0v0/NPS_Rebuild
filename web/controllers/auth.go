@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 const defaultAuthCryptKey = "1234567812345678"
@@ -26,8 +26,8 @@ func (s *AuthController) GetAuthKey() {
 		m["status"] = 0
 		return
 	}
-	authKey := beego.AppConfig.String("auth_key")
-	cryptKey := beego.AppConfig.String("auth_crypt_key")
+	authKey := beego.AppConfig.DefaultString("auth_key", "")
+	cryptKey := beego.AppConfig.DefaultString("auth_crypt_key", "")
 	if authKey == "" || len(cryptKey) != 16 || cryptKey == defaultAuthCryptKey {
 		m["status"] = 0
 		return

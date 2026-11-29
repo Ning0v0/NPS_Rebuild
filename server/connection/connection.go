@@ -6,8 +6,8 @@ import (
 	"strconv"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/pmux"
-	"github.com/astaxie/beego"
-	"github.com/astaxie/beego/logs"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/core/logs"
 )
 
 var pMux *pmux.PortMux
@@ -17,10 +17,10 @@ var httpPort string
 var webPort string
 
 func InitConnectionService() {
-	bridgePort = beego.AppConfig.String("bridge_port")
-	httpsPort = beego.AppConfig.String("https_proxy_port")
-	httpPort = beego.AppConfig.String("http_proxy_port")
-	webPort = beego.AppConfig.String("web_port")
+	bridgePort = beego.AppConfig.DefaultString("bridge_port", "")
+	httpsPort = beego.AppConfig.DefaultString("https_proxy_port", "")
+	httpPort = beego.AppConfig.DefaultString("http_proxy_port", "")
+	webPort = beego.AppConfig.DefaultString("web_port", "")
 
 	if httpPort == bridgePort || httpsPort == bridgePort || webPort == bridgePort {
 		port, err := strconv.Atoi(bridgePort)
@@ -28,7 +28,7 @@ func InitConnectionService() {
 			logs.Error(err)
 			os.Exit(0)
 		}
-		pMux = pmux.NewPortMux(port, beego.AppConfig.String("web_host"))
+		pMux = pmux.NewPortMux(port, beego.AppConfig.DefaultString("web_host", ""))
 	}
 }
 
@@ -42,7 +42,7 @@ func GetBridgeListener(tp string) (net.Listener, error) {
 	if pMux != nil {
 		return pMux.GetClientListener(), nil
 	}
-	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(beego.AppConfig.String("bridge_ip")), Port: p})
+	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(beego.AppConfig.DefaultString("bridge_ip", "")), Port: p})
 }
 
 func GetHttpListener() (net.Listener, error) {
@@ -51,7 +51,7 @@ func GetHttpListener() (net.Listener, error) {
 		return pMux.GetHttpListener(), nil
 	}
 	logs.Info("start http listener, port is", httpPort)
-	return getTcpListener(beego.AppConfig.String("http_proxy_ip"), httpPort)
+	return getTcpListener(beego.AppConfig.DefaultString("http_proxy_ip", ""), httpPort)
 }
 
 func GetHttpsListener() (net.Listener, error) {
@@ -60,7 +60,7 @@ func GetHttpsListener() (net.Listener, error) {
 		return pMux.GetHttpsListener(), nil
 	}
 	logs.Info("start https listener, port is", httpsPort)
-	return getTcpListener(beego.AppConfig.String("http_proxy_ip"), httpsPort)
+	return getTcpListener(beego.AppConfig.DefaultString("http_proxy_ip", ""), httpsPort)
 }
 
 func GetWebManagerListener() (net.Listener, error) {
@@ -69,7 +69,7 @@ func GetWebManagerListener() (net.Listener, error) {
 		return pMux.GetManagerListener(), nil
 	}
 	logs.Info("web management start, access port is", webPort)
-	return getTcpListener(beego.AppConfig.String("web_ip"), webPort)
+	return getTcpListener(beego.AppConfig.DefaultString("web_ip", ""), webPort)
 }
 
 func getTcpListener(ip, p string) (net.Listener, error) {

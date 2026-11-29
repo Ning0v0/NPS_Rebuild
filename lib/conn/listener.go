@@ -4,8 +4,8 @@ import (
 	"net"
 	"strings"
 
-	"github.com/astaxie/beego/logs"
-	"github.com/xtaci/kcp-go"
+	"github.com/beego/beego/v2/core/logs"
+	kcp "github.com/xtaci/kcp-go/v5"
 )
 
 func NewTcpListenerAndProcess(addr string, f func(c net.Conn), listener *net.Listener) error {

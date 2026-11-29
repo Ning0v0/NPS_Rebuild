@@ -9,10 +9,9 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
-	"github.com/astaxie/beego/logs"
-	"io/ioutil"
+	"github.com/beego/beego/v2/core/logs"
+	"io"
 	"os"
 	"path"
 	"runtime"
@@ -42,9 +41,7 @@ var (
 )
 
 func WidgetScreen() fyne.CanvasObject {
-	return fyne.NewContainerWithLayout(layout.NewBorderLayout(nil, nil, nil, nil),
-		makeMainTab(),
-	)
+	return container.NewBorder(nil, nil, nil, nil, makeMainTab())
 }
 
 func makeMainTab() *fyne.Container {
@@ -181,7 +178,7 @@ func loadConfig() (host, vkey, connType string) {
 		logs.Error(err)
 		return
 	}
-	data, err := ioutil.ReadAll(f)
+	data, err := io.ReadAll(f)
 	if err != nil {
 		logs.Error(err)
 		return

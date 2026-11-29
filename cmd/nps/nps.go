@@ -21,8 +21,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/daemon"
-	"github.com/astaxie/beego"
-	"github.com/astaxie/beego/logs"
+	beego "github.com/beego/beego/v2/server/web"
+	"github.com/beego/beego/v2/core/logs"
 
 	"github.com/kardianos/service"
 )
@@ -43,13 +43,13 @@ func main() {
 		log.Fatalln("load config file error", err.Error())
 	}
 	common.InitPProfFromFile()
-	if level = beego.AppConfig.String("log_level"); level == "" {
+	if level = beego.AppConfig.DefaultString("log_level", ""); level == "" {
 		level = "7"
 	}
 	logs.Reset()
 	logs.EnableFuncCallDepth(true)
 	logs.SetLogFuncCallDepth(3)
-	logPath := beego.AppConfig.String("log_path")
+	logPath := beego.AppConfig.DefaultString("log_path", "")
 	if logPath == "" {
 		logPath = common.GetLogPath()
 	}
@@ -210,17 +210,17 @@ func run() {
 	if err != nil {
 		timeout = 60
 	}
-	go server.StartNewServer(bridgePort, task, beego.AppConfig.String("bridge_type"), timeout)
+	go server.StartNewServer(bridgePort, task, beego.AppConfig.DefaultString("bridge_type", ""), timeout)
 }
 
 func warnInsecureDefaults() {
-	if beego.AppConfig.String("web_username") == "admin" && beego.AppConfig.String("web_password") == "123" {
+	if beego.AppConfig.DefaultString("web_username", "") == "admin" && beego.AppConfig.DefaultString("web_password", "") == "123" {
 		logs.Warn("SECURITY WARNING: default web admin credentials (admin/123) are configured; please change web_username/web_password in conf/nps.conf")
 	}
-	if beego.AppConfig.String("auth_crypt_key") == "1234567812345678" {
+	if beego.AppConfig.DefaultString("auth_crypt_key", "") == "1234567812345678" {
 		logs.Warn("SECURITY WARNING: default auth_crypt_key is configured; /auth/getauthkey is disabled until a custom 16-byte key is set")
 	}
-	if beego.AppConfig.String("public_vkey") == "123" {
+	if beego.AppConfig.DefaultString("public_vkey", "") == "123" {
 		logs.Warn("SECURITY WARNING: default public_vkey (123) is active in conf/nps.conf")
 	}
 }

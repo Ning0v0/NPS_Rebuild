@@ -7,7 +7,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/server"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 type IndexController struct {
@@ -15,7 +15,7 @@ type IndexController struct {
 }
 
 func (s *IndexController) Index() {
-	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
+	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Data["data"] = server.GetDashboardData()
 	s.SetInfo("dashboard")
 	s.display("index/index")

@@ -2,9 +2,8 @@ package common
 
 import (
 	"sync"
-	"time"
 
-	"github.com/astaxie/beego/logs"
+	"github.com/beego/beego/v2/core/logs"
 )
 
 const MaxMsgLen = 5000
@@ -26,15 +25,17 @@ func GetLogMsg() string {
 	return logMsgs
 }
 
-type StoreMsg struct {
-}
+type StoreMsg struct{}
 
 func (lg *StoreMsg) Init(config string) error {
 	return nil
 }
 
-func (lg *StoreMsg) WriteMsg(when time.Time, msg string, level int) error {
-	m := when.Format("2006-01-02 15:04:05") + " " + msg + "\r\n"
+func (lg *StoreMsg) WriteMsg(lm *logs.LogMsg) error {
+	if lm == nil {
+		return nil
+	}
+	m := lm.When.Format("2006-01-02 15:04:05") + " " + lm.Msg + "\r\n"
 	logMsgsMu.Lock()
 	defer logMsgsMu.Unlock()
 	logMsgs += m
@@ -47,3 +48,5 @@ func (lg *StoreMsg) WriteMsg(when time.Time, msg string, level int) error {
 func (lg *StoreMsg) Destroy() {}
 
 func (lg *StoreMsg) Flush() {}
+
+func (lg *StoreMsg) SetFormatter(_ logs.LogFormatter) {}

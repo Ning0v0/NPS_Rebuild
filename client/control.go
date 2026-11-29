@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"log"
 	"math"
 	"math/rand"
@@ -24,8 +23,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
-	"github.com/astaxie/beego/logs"
-	"github.com/xtaci/kcp-go"
+	"github.com/beego/beego/v2/core/logs"
+	kcp "github.com/xtaci/kcp-go/v5"
 	"golang.org/x/net/proxy"
 )
 
@@ -134,7 +133,7 @@ re:
 		}
 		vkey = string(b)
 	}
-	ioutil.WriteFile(filepath.Join(common.GetTmpPath(), "npc_vkey.txt"), []byte(vkey), 0600)
+	_ = os.WriteFile(filepath.Join(common.GetTmpPath(), "npc_vkey.txt"), []byte(vkey), 0600)
 
 	//send hosts to server
 	for _, v := range cnf.Hosts {
@@ -514,10 +513,10 @@ func getRandomPortArr(min, max int) []int {
 	for i := min; i <= max; i++ {
 		addrAddr[max-i] = i
 	}
-	rand.Seed(time.Now().UnixNano())
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	var r, temp int
 	for i := max - min; i > 0; i-- {
-		r = rand.Int() % i
+		r = rng.Int() % i
 		temp = addrAddr[i]
 		addrAddr[i] = addrAddr[r]
 		addrAddr[r] = temp

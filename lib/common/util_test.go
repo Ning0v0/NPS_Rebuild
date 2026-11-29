@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/beego/beego/v2/core/logs"
 )
 
 func TestIsPortAndGetPorts(t *testing.T) {
@@ -53,7 +55,7 @@ func TestStoreMsgConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				_ = logger.WriteMsg(time.Now(), "concurrent test log line payload", 7)
+				_ = logger.WriteMsg(&logs.LogMsg{When: time.Now(), Msg: "concurrent test log line payload", Level: 7})
 				_ = GetLogMsg()
 			}
 		}()

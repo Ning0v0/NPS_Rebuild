@@ -15,8 +15,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
-	"github.com/astaxie/beego/logs"
-	"github.com/xtaci/kcp-go"
+	"github.com/beego/beego/v2/core/logs"
+	kcp "github.com/xtaci/kcp-go/v5"
 )
 
 var (

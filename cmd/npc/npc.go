@@ -9,7 +9,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"flag"
 	"fmt"
-	"github.com/astaxie/beego/logs"
+	"github.com/beego/beego/v2/core/logs"
 	"github.com/ccding/go-stun/stun"
 	"github.com/kardianos/service"
 	"os"

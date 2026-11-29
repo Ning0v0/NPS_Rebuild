@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
-	"github.com/astaxie/beego"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 func init() {
