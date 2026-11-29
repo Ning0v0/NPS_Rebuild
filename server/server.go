@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"math"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,7 +26,42 @@ var (
 	Bridge          *bridge.Bridge
 	RunList         sync.Map // map[int]interface{}
 	flowSessionOnce sync.Once
+	stopMu          sync.Mutex
+	serverStopCh    = make(chan struct{})
 )
+
+func getServerStopCh() <-chan struct{} {
+	stopMu.Lock()
+	defer stopMu.Unlock()
+	return serverStopCh
+}
+
+// Shutdown gracefully closes the bridge, all running proxy services, and flushes state to disk.
+func Shutdown() {
+	stopMu.Lock()
+	select {
+	case <-serverStopCh:
+	default:
+		close(serverStopCh)
+	}
+	stopMu.Unlock()
+
+	if Bridge != nil {
+		_ = Bridge.Close()
+	}
+	RunList.Range(func(key, value interface{}) bool {
+		if svr, ok := value.(proxy.Service); ok && svr != nil {
+			_ = svr.Close()
+		}
+		RunList.Delete(key)
+		return true
+	})
+	if db := file.Db; db != nil && db.JsonDb != nil {
+		db.JsonDb.StoreHostToJsonFile()
+		db.JsonDb.StoreTasksToJsonFile()
+		db.JsonDb.StoreClientsToJsonFile()
+	}
+}
 
 // InitFromCsv initializes tasks from database files.
 func InitFromCsv() {
@@ -46,8 +80,11 @@ func InitFromCsv() {
 
 // DealBridgeTask processes events from the bridge channels.
 func DealBridgeTask() {
+	stopCh := getServerStopCh()
 	for {
 		select {
+		case <-stopCh:
+			return
 		case t := <-Bridge.OpenTask:
 			_ = AddTask(t)
 		case t := <-Bridge.CloseTask:
@@ -78,11 +115,18 @@ func DealBridgeTask() {
 
 // StartNewServer starts bridge, p2p listeners, and main proxy mode.
 func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeDisconnect int) {
+	stopMu.Lock()
+	select {
+	case <-serverStopCh:
+		serverStopCh = make(chan struct{})
+	default:
+	}
+	stopMu.Unlock()
+
 	Bridge = bridge.NewTunnel(bridgePort, bridgeType, common.GetBoolByStr(beego.AppConfig.DefaultString("ip_limit", "")), &RunList, bridgeDisconnect)
 	go func() {
 		if err := Bridge.StartTunnel(); err != nil {
 			logs.Error("start server bridge error", err)
-			os.Exit(0)
 		}
 	}()
 	if p, err := beego.AppConfig.Int("p2p_port"); err == nil {
@@ -93,20 +137,26 @@ func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeD
 	go DealBridgeTask()
 	go dealClientFlow()
 	if svr := NewMode(Bridge, cnf); svr != nil {
+		RunList.Store(cnf.Id, svr)
 		if err := svr.Start(); err != nil {
 			logs.Error(err)
 		}
-		RunList.Store(cnf.Id, svr)
 	} else {
 		logs.Error("Incorrect startup mode %s", cnf.Mode)
 	}
 }
 
 func dealClientFlow() {
+	stopCh := getServerStopCh()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
-		dealClientData()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			dealClientData()
+		}
 	}
 }
 
@@ -457,11 +507,17 @@ func GetDashboardData() map[string]interface{} {
 }
 
 func flowSession(m time.Duration) {
+	stopCh := getServerStopCh()
 	ticker := time.NewTicker(m)
 	defer ticker.Stop()
-	for range ticker.C {
-		file.GetDb().JsonDb.StoreHostToJsonFile()
-		file.GetDb().JsonDb.StoreTasksToJsonFile()
-		file.GetDb().JsonDb.StoreClientsToJsonFile()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			file.GetDb().JsonDb.StoreHostToJsonFile()
+			file.GetDb().JsonDb.StoreTasksToJsonFile()
+			file.GetDb().JsonDb.StoreClientsToJsonFile()
+		}
 	}
 }

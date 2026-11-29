@@ -20,6 +20,8 @@ func Init() {
 	if len(web_base_url) > 0 {
 		ns := beego.NewNamespace(web_base_url,
 			beego.NSRouter("/", &controllers.IndexController{}, "*:Index"),
+			beego.NSRouter("/healthz", &controllers.HealthController{}, "get:Healthz"),
+			beego.NSRouter("/metrics", &controllers.HealthController{}, "get:Metrics"),
 			beego.NSAutoRouter(&controllers.IndexController{}),
 			beego.NSAutoRouter(&controllers.LoginController{}),
 			beego.NSAutoRouter(&controllers.ClientController{}),
@@ -28,6 +30,8 @@ func Init() {
 		beego.AddNamespace(ns)
 	} else {
 		beego.Router("/", &controllers.IndexController{}, "*:Index")
+		beego.Router("/healthz", &controllers.HealthController{}, "get:Healthz")
+		beego.Router("/metrics", &controllers.HealthController{}, "get:Metrics")
 		beego.AutoRouter(&controllers.IndexController{})
 		beego.AutoRouter(&controllers.LoginController{})
 		beego.AutoRouter(&controllers.ClientController{})

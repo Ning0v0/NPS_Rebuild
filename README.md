@@ -4,7 +4,7 @@
 ![CI](https://github.com/Ning0v0/NPS_Rebuild/workflows/CI/badge.svg)
 ![Release](https://github.com/Ning0v0/NPS_Rebuild/workflows/Release/badge.svg)
 
-> Maintained fork of the archived/unmaintained [`ehang-io/nps`](https://github.com/ehang-io/nps) project, modernized for current Go toolchains with security hardening, concurrency fixes, and updated dependencies.
+> Maintained fork of the archived/unmaintained [`ehang-io/nps`](https://github.com/ehang-io/nps) project, modernized for current Go toolchains with security hardening, concurrency fixes, internalized & fixed multiplexer (`lib/mux`), Beego v2, Prometheus `/metrics` & `/healthz`, graceful shutdown, and zero known CVEs (`govulncheck`).
 
 [README](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README.md)|[中文文档](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README_zh.md)
 

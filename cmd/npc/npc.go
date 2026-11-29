@@ -14,9 +14,10 @@ import (
 	"github.com/kardianos/service"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
@@ -94,10 +95,11 @@ func main() {
 	if err != nil {
 		logs.Error(err, "service function disabled")
 		run()
-		// run without service
-		wg := sync.WaitGroup{}
-		wg.Add(1)
-		wg.Wait()
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		logs.Info("received shutdown signal, stopping npc...")
+		client.CloseLocalServer()
 		return
 	}
 	if len(os.Args) >= 2 {

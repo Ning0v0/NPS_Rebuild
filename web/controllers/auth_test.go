@@ -360,3 +360,47 @@ auth_crypt_key = customkey1234567
 	// Silence unused import check for controllers package
 	_ = controllers.BaseController{}
 }
+
+func TestHealthzAndMetricsEndpoints(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+auth_key = metrics_secret_key
+metrics_enabled = false
+`)
+
+	// /healthz always returns 200 JSON
+	hzRR := doReq(http.MethodGet, "/healthz", nil, nil, nil)
+	if hzRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /healthz, got %d", hzRR.Code)
+	}
+	var hz map[string]interface{}
+	if err := json.Unmarshal(hzRR.Body.Bytes(), &hz); err != nil || hz["status"] != "ok" {
+		t.Fatalf("unexpected /healthz body: %s (%v)", hzRR.Body.String(), err)
+	}
+
+	// /metrics is 403 when metrics_enabled=false and unauthenticated
+	mDeny := doReq(http.MethodGet, "/metrics", nil, nil, nil)
+	if mDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on unauthenticated /metrics when disabled, got %d", mDeny.Code)
+	}
+
+	// /metrics succeeds with valid API auth
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	sig := crypt.Md5("metrics_secret_key" + ts)
+	mAuthed := doReq(http.MethodGet, "/metrics?auth_key="+sig+"&timestamp="+ts, nil, nil, nil)
+	if mAuthed.Code != http.StatusOK || !strings.Contains(mAuthed.Body.String(), "nps_clients_total") {
+		t.Fatalf("expected 200 Prometheus metrics with API auth, got %d (%s)", mAuthed.Code, mAuthed.Body.String())
+	}
+
+	// /metrics succeeds openly when metrics_enabled=true
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+metrics_enabled = true
+`)
+	mOpen := doReq(http.MethodGet, "/metrics", nil, nil, nil)
+	if mOpen.Code != http.StatusOK || !strings.Contains(mOpen.Body.String(), "nps_flow_inlet_bytes_total") {
+		t.Fatalf("expected 200 on /metrics when enabled, got %d (%s)", mOpen.Code, mOpen.Body.String())
+	}
+}

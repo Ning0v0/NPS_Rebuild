@@ -1,13 +1,13 @@
 package connection
 
 import (
+	"fmt"
 	"net"
-	"os"
 	"strconv"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/pmux"
-	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/core/logs"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 var pMux *pmux.PortMux
@@ -25,8 +25,8 @@ func InitConnectionService() {
 	if httpPort == bridgePort || httpsPort == bridgePort || webPort == bridgePort {
 		port, err := strconv.Atoi(bridgePort)
 		if err != nil {
-			logs.Error(err)
-			os.Exit(0)
+			logs.Error("invalid bridge_port:", err)
+			return
 		}
 		pMux = pmux.NewPortMux(port, beego.AppConfig.DefaultString("web_host", ""))
 	}
@@ -76,7 +76,7 @@ func getTcpListener(ip, p string) (net.Listener, error) {
 	port, err := strconv.Atoi(p)
 	if err != nil {
 		logs.Error(err)
-		os.Exit(0)
+		return nil, fmt.Errorf("invalid tcp port %q: %w", p, err)
 	}
 	if ip == "" {
 		ip = "0.0.0.0"

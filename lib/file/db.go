@@ -94,7 +94,9 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
 		if common.Getverifyval(v.VerifyKey) == vKey && v.Status {
+			v.Lock()
 			v.Addr = common.GetIpByAddr(addr)
+			v.Unlock()
 			id = v.Id
 			exist = true
 			return false

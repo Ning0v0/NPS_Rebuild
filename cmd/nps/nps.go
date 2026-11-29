@@ -5,10 +5,12 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/install"
@@ -83,10 +85,11 @@ func main() {
 	if err != nil {
 		logs.Error(err, "service function disabled")
 		run()
-		// run without service
-		wg := sync.WaitGroup{}
-		wg.Add(1)
-		wg.Wait()
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		logs.Info("received shutdown signal, shutting down gracefully...")
+		server.Shutdown()
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] != "service" {
@@ -155,7 +158,8 @@ func main() {
 }
 
 type nps struct {
-	exit chan struct{}
+	exit     chan struct{}
+	stopOnce sync.Once
 }
 
 func (p *nps) Start(s service.Service) error {
@@ -163,12 +167,13 @@ func (p *nps) Start(s service.Service) error {
 	go p.run()
 	return nil
 }
+
 func (p *nps) Stop(s service.Service) error {
 	_, _ = s.Status()
-	close(p.exit)
-	if service.Interactive() {
-		os.Exit(0)
-	}
+	p.stopOnce.Do(func() {
+		close(p.exit)
+		server.Shutdown()
+	})
 	return nil
 }
 
@@ -182,10 +187,8 @@ func (p *nps) run() error {
 		}
 	}()
 	run()
-	select {
-	case <-p.exit:
-		logs.Warning("stop...")
-	}
+	<-p.exit
+	logs.Warning("nps stopped gracefully")
 	return nil
 }
 

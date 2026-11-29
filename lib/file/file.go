@@ -1,17 +1,19 @@
 package file
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/beego/beego/v2/core/logs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
+	"github.com/beego/beego/v2/core/logs"
 )
 
 func NewJsonDb(runPath string) *JsonDb {
@@ -29,23 +31,29 @@ type JsonDb struct {
 	HostsTmp         sync.Map
 	Clients          sync.Map
 	RunPath          string
-	ClientIncreaseId int32  //client increased id
-	TaskIncreaseId   int32  //task increased id
-	HostIncreaseId   int32  //host increased id
-	TaskFilePath     string //task file path
-	HostFilePath     string //host file path
-	ClientFilePath   string //client file path
+	ClientIncreaseId int32  // client increased id
+	TaskIncreaseId   int32  // task increased id
+	HostIncreaseId   int32  // host increased id
+	TaskFilePath     string // task file path
+	HostFilePath     string // host file path
+	ClientFilePath   string // client file path
 }
 
 func (s *JsonDb) LoadTaskFromJsonFile() {
-	loadSyncMapFromFile(s.TaskFilePath, func(v string) {
+	loadSyncMapFromFile(s.TaskFilePath, func(raw []byte) {
 		var err error
 		post := new(Tunnel)
-		if json.Unmarshal([]byte(v), &post) != nil || post.Client == nil {
+		if json.Unmarshal(raw, post) != nil || post.Client == nil {
 			return
 		}
 		if post.Client, err = s.GetClient(post.Client.Id); err != nil {
 			return
+		}
+		if post.Flow == nil {
+			post.Flow = new(Flow)
+		}
+		if post.Target == nil {
+			post.Target = new(Target)
 		}
 		s.Tasks.Store(post.Id, post)
 		if post.Id > int(s.TaskIncreaseId) {
@@ -55,10 +63,16 @@ func (s *JsonDb) LoadTaskFromJsonFile() {
 }
 
 func (s *JsonDb) LoadClientFromJsonFile() {
-	loadSyncMapFromFile(s.ClientFilePath, func(v string) {
+	loadSyncMapFromFile(s.ClientFilePath, func(raw []byte) {
 		post := new(Client)
-		if json.Unmarshal([]byte(v), &post) != nil {
+		if json.Unmarshal(raw, post) != nil {
 			return
+		}
+		if post.Cnf == nil {
+			post.Cnf = new(Config)
+		}
+		if post.Flow == nil {
+			post.Flow = new(Flow)
 		}
 		if post.RateLimit > 0 {
 			post.Rate = rate.NewRate(int64(post.RateLimit * 1024))
@@ -75,14 +89,20 @@ func (s *JsonDb) LoadClientFromJsonFile() {
 }
 
 func (s *JsonDb) LoadHostFromJsonFile() {
-	loadSyncMapFromFile(s.HostFilePath, func(v string) {
+	loadSyncMapFromFile(s.HostFilePath, func(raw []byte) {
 		var err error
 		post := new(Host)
-		if json.Unmarshal([]byte(v), &post) != nil || post.Client == nil {
+		if json.Unmarshal(raw, post) != nil || post.Client == nil {
 			return
 		}
 		if post.Client, err = s.GetClient(post.Client.Id); err != nil {
 			return
+		}
+		if post.Flow == nil {
+			post.Flow = new(Flow)
+		}
+		if post.Target == nil {
+			post.Target = new(Target)
 		}
 		s.Hosts.Store(post.Id, post)
 		if post.Id > int(s.HostIncreaseId) {
@@ -136,7 +156,9 @@ func (s *JsonDb) GetHostId() int32 {
 	return atomic.AddInt32(&s.HostIncreaseId, 1)
 }
 
-func loadSyncMapFromFile(filePath string, f func(value string)) {
+// loadSyncMapFromFile supports both modern standard JSON arrays ([...]) and legacy
+// "\n*#*"-delimited NPS flat files so existing installations migrate automatically.
+func loadSyncMapFromFile(filePath string, f func(raw []byte)) {
 	b, err := common.ReadAllFromFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -145,59 +167,190 @@ func loadSyncMapFromFile(filePath string, f func(value string)) {
 		logs.Error("read %s error: %v", filePath, err)
 		return
 	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 {
+		return
+	}
+	if trimmed[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err == nil {
+			for _, item := range items {
+				f(item)
+			}
+			return
+		}
+	}
 	for _, v := range strings.Split(string(b), "\n"+common.CONN_DATA_SEQ) {
-		f(v)
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		f([]byte(v))
+	}
+}
+
+func snapshotFlow(fl *Flow) *Flow {
+	if fl == nil {
+		return &Flow{}
+	}
+	fl.RLock()
+	cp := &Flow{
+		ExportFlow: fl.ExportFlow,
+		InletFlow:  fl.InletFlow,
+		FlowLimit:  fl.FlowLimit,
+	}
+	fl.RUnlock()
+	return cp
+}
+
+func snapshotTarget(tg *Target) *Target {
+	if tg == nil {
+		return &Target{}
+	}
+	tg.RLock()
+	cp := &Target{
+		TargetStr:  tg.TargetStr,
+		LocalProxy: tg.LocalProxy,
+	}
+	tg.RUnlock()
+	return cp
+}
+
+func snapshotClient(c *Client) *Client {
+	if c == nil {
+		return nil
+	}
+	c.RLock()
+	defer c.RUnlock()
+	var cnf *Config
+	if c.Cnf != nil {
+		copyCnf := *c.Cnf
+		cnf = &copyCnf
+	}
+	return &Client{
+		Cnf:             cnf,
+		Id:              c.Id,
+		VerifyKey:       c.VerifyKey,
+		Addr:            c.Addr,
+		Remark:          c.Remark,
+		Status:          c.Status,
+		IsConnect:       c.IsConnect,
+		RateLimit:       c.RateLimit,
+		Flow:            snapshotFlow(c.Flow),
+		NoStore:         c.NoStore,
+		NoDisplay:       c.NoDisplay,
+		MaxConn:         c.MaxConn,
+		NowConn:         atomic.LoadInt32(&c.NowConn),
+		WebUserName:     c.WebUserName,
+		WebPassword:     c.WebPassword,
+		ConfigConnAllow: c.ConfigConnAllow,
+		MaxTunnelNum:    c.MaxTunnelNum,
+		Version:         c.Version,
 	}
 }
 
 func storeSyncMapToFile(m *sync.Map, filePath string) {
-	tmpPath := filePath + ".tmp"
-	f, err := os.Create(tmpPath)
-	if err != nil {
-		logs.Error("create temp file %s error: %v", tmpPath, err)
-		return
+	type keyedItem struct {
+		id  int
+		obj interface{}
 	}
-	var writeErr error
+	items := make([]keyedItem, 0)
 	m.Range(func(key, value interface{}) bool {
-		var b []byte
-		var err error
+		id, _ := key.(int)
 		switch obj := value.(type) {
 		case *Tunnel:
 			if obj.NoStore {
 				return true
 			}
-			b, err = json.Marshal(obj)
+			obj.RLock()
+			cp := &Tunnel{
+				Id:           obj.Id,
+				Port:         obj.Port,
+				ServerIp:     obj.ServerIp,
+				Mode:         obj.Mode,
+				Status:       obj.Status,
+				RunStatus:    obj.RunStatus,
+				Client:       snapshotClient(obj.Client),
+				Ports:        obj.Ports,
+				Flow:         snapshotFlow(obj.Flow),
+				Password:     obj.Password,
+				Remark:       obj.Remark,
+				TargetAddr:   obj.TargetAddr,
+				NoStore:      obj.NoStore,
+				LocalPath:    obj.LocalPath,
+				StripPre:     obj.StripPre,
+				Target:       snapshotTarget(obj.Target),
+				MultiAccount: obj.MultiAccount,
+			}
+			obj.RUnlock()
+			items = append(items, keyedItem{id: id, obj: cp})
 		case *Host:
 			if obj.NoStore {
 				return true
 			}
-			b, err = json.Marshal(obj)
+			obj.RLock()
+			cp := &Host{
+				Id:           obj.Id,
+				Host:         obj.Host,
+				HeaderChange: obj.HeaderChange,
+				HostChange:   obj.HostChange,
+				Location:     obj.Location,
+				Remark:       obj.Remark,
+				Scheme:       obj.Scheme,
+				CertFilePath: obj.CertFilePath,
+				KeyFilePath:  obj.KeyFilePath,
+				NoStore:      obj.NoStore,
+				IsClose:      obj.IsClose,
+				Flow:         snapshotFlow(obj.Flow),
+				Client:       snapshotClient(obj.Client),
+				Target:       snapshotTarget(obj.Target),
+			}
+			obj.RUnlock()
+			items = append(items, keyedItem{id: id, obj: cp})
 		case *Client:
 			if obj.NoStore {
 				return true
 			}
-			b, err = json.Marshal(obj)
-		default:
-			return true
-		}
-		if err != nil {
-			return true
-		}
-		if _, err = f.Write(b); err != nil {
-			writeErr = err
-			return false
-		}
-		if _, err = f.Write([]byte("\n" + common.CONN_DATA_SEQ)); err != nil {
-			writeErr = err
-			return false
+			items = append(items, keyedItem{id: id, obj: snapshotClient(obj)})
 		}
 		return true
 	})
-	_ = f.Sync()
-	_ = f.Close()
-	if writeErr != nil {
-		logs.Error("write to file %s error: %v", tmpPath, writeErr)
+
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].id < items[j].id
+	})
+	records := make([]interface{}, len(items))
+	for i, it := range items {
+		records[i] = it.obj
+	}
+
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		logs.Error("marshal %s error: %v", filePath, err)
+		return
+	}
+	data = append(data, '\n')
+
+	if err := os.MkdirAll(filepath.Dir(filePath), 0750); err != nil {
+		logs.Error("mkdir for %s error: %v", filePath, err)
+		return
+	}
+	tmpPath := filePath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		logs.Error("create temp file %s error: %v", tmpPath, err)
+		return
+	}
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
 		_ = os.Remove(tmpPath)
+		logs.Error("write to file %s error: %v", tmpPath, err)
+		return
+	}
+	_ = f.Sync()
+	if err = f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		logs.Error("close temp file %s error: %v", tmpPath, err)
 		return
 	}
 	if err = os.Rename(tmpPath, filePath); err != nil {

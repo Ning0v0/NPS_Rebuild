@@ -1,6 +1,7 @@
 package rate
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +14,14 @@ type Rate struct {
 	stopChan          chan struct{}
 	stopOnce          sync.Once
 	NowRate           int64
+}
+
+// MarshalJSON serializes NowRate using atomic load so concurrent JSON encoding is race-free.
+func (s *Rate) MarshalJSON() ([]byte, error) {
+	if s == nil {
+		return []byte("null"), nil
+	}
+	return []byte(fmt.Sprintf(`{"NowRate":%d}`, atomic.LoadInt64(&s.NowRate))), nil
 }
 
 func NewRate(addSize int64) *Rate {

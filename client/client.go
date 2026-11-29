@@ -21,6 +21,7 @@ import (
 )
 
 type TRPClient struct {
+	mu             sync.Mutex
 	svrAddr        string
 	bridgeConnType string
 	proxyUrl       string
@@ -28,7 +29,7 @@ type TRPClient struct {
 	p2pAddr        map[string]string
 	tunnel         *nps_mux.Mux
 	signal         *conn.Conn
-	ticker         *time.Ticker
+	stopCh         chan struct{}
 	cnf            *config.Config
 	disconnectTime int
 	once           sync.Once
@@ -42,6 +43,7 @@ func NewRPClient(svraddr string, vKey string, bridgeConnType string, proxyUrl st
 		vKey:           vKey,
 		bridgeConnType: bridgeConnType,
 		proxyUrl:       proxyUrl,
+		stopCh:         make(chan struct{}),
 		cnf:            cnf,
 		disconnectTime: disconnectTime,
 		once:           sync.Once{},
@@ -77,14 +79,16 @@ retry:
 		goto retry
 	}
 	logs.Info("Successful connection with server %s", s.svrAddr)
+	s.mu.Lock()
+	s.signal = c
+	s.mu.Unlock()
 	//monitor the connection
 	go s.ping()
-	s.signal = c
 	//start a channel connection
 	go s.newChan()
 	//start health check if the it's open
 	if s.cnf != nil && len(s.cnf.Healths) > 0 {
-		go heathCheck(s.cnf.Healths, s.signal)
+		go heathCheck(s.cnf.Healths, c)
 	}
 	nowStatus.Store(1)
 	//msg connection, eg udp
@@ -93,8 +97,14 @@ retry:
 
 //handle main connection
 func (s *TRPClient) handleMain() {
+	s.mu.Lock()
+	sig := s.signal
+	s.mu.Unlock()
+	if sig == nil {
+		return
+	}
 	for {
-		flags, err := s.signal.ReadFlag()
+		flags, err := sig.ReadFlag()
 		if err != nil {
 			logs.Error("Accept server data error %s, end this service", err.Error())
 			break
@@ -102,10 +112,10 @@ func (s *TRPClient) handleMain() {
 		switch flags {
 		case common.NEW_UDP_CONN:
 			//read server udp addr and password
-			if lAddr, err := s.signal.GetShortLenContent(); err != nil {
+			if lAddr, err := sig.GetShortLenContent(); err != nil {
 				logs.Warn(err)
 				return
-			} else if pwd, err := s.signal.GetShortLenContent(); err == nil {
+			} else if pwd, err := sig.GetShortLenContent(); err == nil {
 				var localAddr string
 				//The local port remains unchanged for a certain period of time
 				if v, ok := s.p2pAddr[crypt.Md5(string(pwd)+strconv.Itoa(int(time.Now().Unix()/100)))]; !ok {
@@ -165,9 +175,12 @@ func (s *TRPClient) newChan() {
 		logs.Error("connect to ", s.svrAddr, "error:", err)
 		return
 	}
-	s.tunnel = nps_mux.NewMux(tunnel.Conn, s.bridgeConnType, s.disconnectTime)
+	mux := nps_mux.NewMux(tunnel.Conn, s.bridgeConnType, s.disconnectTime)
+	s.mu.Lock()
+	s.tunnel = mux
+	s.mu.Unlock()
 	for {
-		src, err := s.tunnel.Accept()
+		src, err := mux.Accept()
 		if err != nil {
 			logs.Warn(err)
 			s.Close()
@@ -272,14 +285,19 @@ func (s *TRPClient) handleUdp(serverConn net.Conn) {
 
 // Whether the monitor channel is closed
 func (s *TRPClient) ping() {
-	s.ticker = time.NewTicker(time.Second * 5)
-loop:
+	ticker := time.NewTicker(time.Second * 5)
+	defer ticker.Stop()
 	for {
 		select {
-		case <-s.ticker.C:
-			if s.tunnel != nil && s.tunnel.IsClosed() {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			tun := s.tunnel
+			s.mu.Unlock()
+			if tun != nil && tun.IsClosed() {
 				s.Close()
-				break loop
+				return
 			}
 		}
 	}
@@ -292,13 +310,17 @@ func (s *TRPClient) Close() {
 func (s *TRPClient) closing() {
 	closeClient.Store(true)
 	nowStatus.Store(0)
-	if s.tunnel != nil {
-		_ = s.tunnel.Close()
+	close(s.stopCh)
+	s.mu.Lock()
+	tun := s.tunnel
+	sig := s.signal
+	s.tunnel = nil
+	s.signal = nil
+	s.mu.Unlock()
+	if tun != nil {
+		_ = tun.Close()
 	}
-	if s.signal != nil {
-		_ = s.signal.Close()
-	}
-	if s.ticker != nil {
-		s.ticker.Stop()
+	if sig != nil {
+		_ = sig.Close()
 	}
 }

@@ -79,3 +79,43 @@ func TestJsonDbLoadMissingAndRoundTrip(t *testing.T) {
 		t.Fatalf("GetInfoByHost matched = %+v, err=%v", matched, err)
 	}
 }
+
+func TestJsonDbLegacyMigrationAndSpecialSeparator(t *testing.T) {
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	if err := os.MkdirAll(confDir, 0755); err != nil {
+		t.Fatalf("mkdir conf: %v", err)
+	}
+
+	// Write legacy "\n*#*"-delimited clients.json
+	legacy := `{"Id":7,"VerifyKey":"legacyvkey123456","Remark":"from-legacy","Status":true,"Cnf":{},"Flow":{}}` + "\n*#*"
+	if err := os.WriteFile(filepath.Join(confDir, "clients.json"), []byte(legacy), 0600); err != nil {
+		t.Fatalf("write legacy clients.json: %v", err)
+	}
+
+	db := InitDbForTest(tmp)
+	c, err := db.GetClient(7)
+	if err != nil || c.Remark != "from-legacy" {
+		t.Fatalf("failed to load legacy client: %+v (%v)", c, err)
+	}
+	defer c.Rate.Stop()
+
+	// Save a remark containing the old "\n*#*" delimiter — standard JSON array must preserve it intact!
+	c.Remark = "contains\n*#*delimiter"
+	db.JsonDb.StoreClientsToJsonFile()
+
+	raw, err := os.ReadFile(filepath.Join(confDir, "clients.json"))
+	if err != nil {
+		t.Fatalf("read saved clients.json: %v", err)
+	}
+	if len(raw) == 0 || raw[0] != '[' {
+		t.Fatalf("expected standard JSON array format, got: %q", string(raw))
+	}
+
+	db2 := InitDbForTest(tmp)
+	c2, err := db2.GetClient(7)
+	if err != nil || c2.Remark != "contains\n*#*delimiter" {
+		t.Fatalf("round-trip remark with delimiter failed: %+v (%v)", c2, err)
+	}
+	defer c2.Rate.Stop()
+}

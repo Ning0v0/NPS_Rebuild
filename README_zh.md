@@ -4,7 +4,7 @@
 ![CI](https://github.com/Ning0v0/NPS_Rebuild/workflows/CI/badge.svg)
 ![Release](https://github.com/Ning0v0/NPS_Rebuild/workflows/Release/badge.svg)
 
-> 本專案 Fork 自已停止維護的 [`ehang-io/nps`](https://github.com/ehang-io/nps)，持續進行 Go 工具鏈現代化、安全漏洞修補、並發穩定性強化與依賴維護。
+> 本專案 Fork 自已停止維護的 [`ehang-io/nps`](https://github.com/ehang-io/nps)，已完成 Go 工具鏈現代化、全面安全漏洞修補（`govulncheck` 0 漏洞）、內化並修復多路複用引擎（`lib/mux`）、Beego v2 遷移、HTTP/HTTPS 代理重寫、優雅關機、`/healthz` 與 Prometheus `/metrics` 監控端點。
 
 [README](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README.md)|[中文文档](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README_zh.md)
 
