@@ -5,13 +5,17 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/md5"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"math/rand"
-	"time"
+	"math/big"
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
-//en
+// AesEncrypt encrypts data using AES-CBC with PKCS5 padding.
 func AesEncrypt(origData, key []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -25,13 +29,16 @@ func AesEncrypt(origData, key []byte) ([]byte, error) {
 	return crypted, nil
 }
 
-//de
+// AesDecrypt decrypts AES-CBC encrypted data with strict PKCS5 padding validation.
 func AesDecrypt(crypted, key []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
 	blockSize := block.BlockSize()
+	if len(crypted) == 0 || len(crypted)%blockSize != 0 {
+		return nil, errors.New("invalid ciphertext length")
+	}
 	blockMode := cipher.NewCBCDecrypter(block, key[:blockSize])
 	origData := make([]byte, len(crypted))
 	blockMode.CryptBlocks(origData, crypted)
@@ -39,38 +46,83 @@ func AesDecrypt(crypted, key []byte) ([]byte, error) {
 	return origData, err
 }
 
-//Completion when the length is insufficient
+// PKCS5Padding pads plaintext to a multiple of blockSize.
 func PKCS5Padding(ciphertext []byte, blockSize int) []byte {
 	padding := blockSize - len(ciphertext)%blockSize
 	padtext := bytes.Repeat([]byte{byte(padding)}, padding)
 	return append(ciphertext, padtext...)
 }
 
-//Remove excess
+// PKCS5UnPadding safely validates and removes PKCS5/PKCS7 padding.
 func PKCS5UnPadding(origData []byte) (error, []byte) {
 	length := len(origData)
+	if length == 0 || length%aes.BlockSize != 0 {
+		return errors.New("invalid padded data length"), nil
+	}
 	unpadding := int(origData[length-1])
-	if (length - unpadding) < 0 {
-		return errors.New("len error"), nil
+	if unpadding < 1 || unpadding > aes.BlockSize || unpadding > length {
+		return errors.New("invalid padding"), nil
+	}
+	var valid byte = 1
+	for i := length - unpadding; i < length; i++ {
+		valid &= byte(subtle.ConstantTimeByteEq(origData[i], byte(unpadding)))
+	}
+	if valid != 1 {
+		return errors.New("invalid padding"), nil
 	}
 	return nil, origData[:(length - unpadding)]
 }
 
-//Generate 32-bit MD5 strings
+// Md5 generates a 32-character lowercase hex MD5 digest.
 func Md5(s string) string {
 	h := md5.New()
 	h.Write([]byte(s))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-//Generating Random Verification Key
+// GetRandomString generates a cryptographically random lowercase alphanumeric string.
 func GetRandomString(l int) string {
-	str := "0123456789abcdefghijklmnopqrstuvwxyz"
-	bytes := []byte(str)
-	result := []byte{}
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
+	if l <= 0 {
+		return ""
+	}
+	const charset = "0123456789abcdefghijklmnopqrstuvwxyz"
+	max := big.NewInt(int64(len(charset)))
+	result := make([]byte, l)
 	for i := 0; i < l; i++ {
-		result = append(result, bytes[r.Intn(len(bytes))])
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			// Fallback to reading random byte directly if rand.Int returns an error
+			var b [1]byte
+			_, _ = rand.Read(b[:])
+			result[i] = charset[int(b[0])%len(charset)]
+			continue
+		}
+		result[i] = charset[n.Int64()]
 	}
 	return string(result)
+}
+
+// ConstantTimeEqual compares two strings in constant time.
+func ConstantTimeEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// HashPassword hashes a plaintext password using bcrypt.
+func HashPassword(password string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
+// CheckPassword verifies a candidate password against a stored bcrypt hash or legacy plaintext password.
+func CheckPassword(stored, candidate string) bool {
+	if strings.HasPrefix(stored, "$2a$") || strings.HasPrefix(stored, "$2b$") || strings.HasPrefix(stored, "$2y$") {
+		return bcrypt.CompareHashAndPassword([]byte(stored), []byte(candidate)) == nil
+	}
+	return ConstantTimeEqual(stored, candidate)
 }

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"io/ioutil"
 	"log"
 	"os"
 	"os/exec"
@@ -46,41 +45,40 @@ func InitDaemon(f string, runPath string, pidPath string) {
 	}
 }
 
+func readPidFile(f string, pidPath string) (int, error) {
+	b, err := os.ReadFile(filepath.Join(pidPath, f+".pid"))
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0, os.ErrInvalid
+	}
+	return pid, nil
+}
+
 func reload(f string, pidPath string) {
 	if f == "nps" && !common.IsWindows() && !status(f, pidPath) {
 		log.Println("reload fail")
 		return
 	}
-	var c *exec.Cmd
-	var err error
-	b, err := ioutil.ReadFile(filepath.Join(pidPath, f+".pid"))
-	if err == nil {
-		c = exec.Command("/bin/bash", "-c", `kill -30 `+string(b))
-	} else {
-		log.Fatalln("reload error,pid file does not exist")
+	pid, err := readPidFile(f, pidPath)
+	if err != nil {
+		log.Fatalln("reload error, invalid or missing pid file:", err)
 	}
-	if c.Run() == nil {
+	if err := signalReload(pid); err == nil {
 		log.Println("reload success")
 	} else {
-		log.Println("reload fail")
+		log.Println("reload fail:", err)
 	}
 }
 
 func status(f string, pidPath string) bool {
-	var cmd *exec.Cmd
-	b, err := ioutil.ReadFile(filepath.Join(pidPath, f+".pid"))
-	if err == nil {
-		if !common.IsWindows() {
-			cmd = exec.Command("/bin/sh", "-c", "ps -ax | awk '{ print $1 }' | grep "+string(b))
-		} else {
-			cmd = exec.Command("tasklist")
-		}
-		out, _ := cmd.Output()
-		if strings.Index(string(out), string(b)) > -1 {
-			return true
-		}
+	pid, err := readPidFile(f, pidPath)
+	if err != nil {
+		return false
 	}
-	return false
+	return isProcessAlive(pid)
 }
 
 func start(osArgs []string, f string, pidPath, runPath string) {
@@ -89,11 +87,17 @@ func start(osArgs []string, f string, pidPath, runPath string) {
 		return
 	}
 	cmd := exec.Command(osArgs[0], osArgs[1:]...)
-	cmd.Start()
-	if cmd.Process.Pid > 0 {
-		log.Println("start ok , pid:", cmd.Process.Pid, "config path:", runPath)
-		d1 := []byte(strconv.Itoa(cmd.Process.Pid))
-		ioutil.WriteFile(filepath.Join(pidPath, f+".pid"), d1, 0600)
+	if err := cmd.Start(); err != nil {
+		log.Println("start error:", err)
+		return
+	}
+	if cmd.Process != nil && cmd.Process.Pid > 0 {
+		pid := cmd.Process.Pid
+		log.Println("start ok , pid:", pid, "config path:", runPath)
+		if err := os.WriteFile(filepath.Join(pidPath, f+".pid"), []byte(strconv.Itoa(pid)), 0600); err != nil {
+			log.Println("write pid file error:", err)
+		}
+		_ = cmd.Process.Release()
 	} else {
 		log.Println("start error")
 	}
@@ -104,23 +108,14 @@ func stop(f string, p string, pidPath string) {
 		log.Printf(" %s is not running", f)
 		return
 	}
-	var c *exec.Cmd
-	var err error
-	if common.IsWindows() {
-		p := strings.Split(p, `\`)
-		c = exec.Command("taskkill", "/F", "/IM", p[len(p)-1])
-	} else {
-		b, err := ioutil.ReadFile(filepath.Join(pidPath, f+".pid"))
-		if err == nil {
-			c = exec.Command("/bin/bash", "-c", `kill -9 `+string(b))
-		} else {
-			log.Fatalln("stop error,pid file does not exist")
-		}
-	}
-	err = c.Run()
+	pid, err := readPidFile(f, pidPath)
 	if err != nil {
+		log.Fatalln("stop error, invalid or missing pid file:", err)
+	}
+	if err := signalStop(pid, p); err != nil {
 		log.Println("stop error,", err)
 	} else {
+		_ = os.Remove(filepath.Join(pidPath, f+".pid"))
 		log.Println("stop ok")
 	}
 }

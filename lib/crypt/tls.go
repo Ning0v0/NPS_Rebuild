@@ -10,15 +10,10 @@ import (
 	"log"
 	"math/big"
 	"net"
-	"os"
 	"time"
-
-	"github.com/astaxie/beego/logs"
 )
 
-var (
-	cert tls.Certificate
-)
+var cert tls.Certificate
 
 func InitTls() {
 	c, k, err := generateKeyPair("NPS Org")
@@ -31,27 +26,22 @@ func InitTls() {
 }
 
 func NewTlsServerConn(conn net.Conn) net.Conn {
-	var err error
-	if err != nil {
-		logs.Error(err)
-		os.Exit(0)
-		return nil
+	config := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
 	}
-	config := &tls.Config{Certificates: []tls.Certificate{cert}}
 	return tls.Server(conn, config)
 }
 
 func NewTlsClientConn(conn net.Conn) net.Conn {
 	conf := &tls.Config{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, // Server uses an ephemeral self-signed cert in InitTls
+		MinVersion:         tls.VersionTLS12,
 	}
 	return tls.Client(conn, conf)
 }
 
 func generateKeyPair(CommonName string) (rawCert, rawKey []byte, err error) {
-	// Create private key and self-signed certificate
-	// Adapted from https://golang.org/src/crypto/tls/generate_cert.go
-
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return
@@ -61,6 +51,9 @@ func generateKeyPair(CommonName string) (rawCert, rawKey []byte, err error) {
 	notAfter := notBefore.Add(validFor)
 	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
+	if err != nil {
+		return
+	}
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{

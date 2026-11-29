@@ -22,15 +22,28 @@ var (
 	once sync.Once
 )
 
-//init csv from file
+// GetDb initializes and returns the singleton DbUtils instance.
 func GetDb() *DbUtils {
 	once.Do(func() {
+		if Db != nil {
+			return
+		}
 		jsonDb := NewJsonDb(common.GetRunPath())
 		jsonDb.LoadClientFromJsonFile()
 		jsonDb.LoadTaskFromJsonFile()
 		jsonDb.LoadHostFromJsonFile()
 		Db = &DbUtils{JsonDb: jsonDb}
 	})
+	return Db
+}
+
+// InitDbForTest replaces the singleton DB with an isolated temp-dir instance for tests.
+func InitDbForTest(runPath string) *DbUtils {
+	jsonDb := NewJsonDb(runPath)
+	jsonDb.LoadClientFromJsonFile()
+	jsonDb.LoadTaskFromJsonFile()
+	jsonDb.LoadHostFromJsonFile()
+	Db = &DbUtils{JsonDb: jsonDb}
 	return Db
 }
 

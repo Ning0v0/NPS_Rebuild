@@ -6,6 +6,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="csrf-token" content="{{.csrf_token}}">
 
     <title langtag="title-admin"></title>
 
@@ -139,7 +140,19 @@
 </html>
 
 <script>
-    window.nps = { "web_base_url": {{.web_base_url}} }
+    window.nps = { "web_base_url": {{.web_base_url}}, "csrf_token": {{.csrf_token}} }
+    if (window.jQuery) {
+        $.ajaxSetup({
+            beforeSend: function (xhr, settings) {
+                if (!/^(GET|HEAD|OPTIONS|TRACE)$/i.test(settings.type)) {
+                    var token = $('meta[name="csrf-token"]').attr('content');
+                    if (token) {
+                        xhr.setRequestHeader('X-CSRF-Token', token);
+                    }
+                }
+            }
+        });
+    }
 /*     googleTranslateElementInit()
     
      function googleTranslateElementInit() {

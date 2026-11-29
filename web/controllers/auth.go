@@ -2,11 +2,14 @@ package controllers
 
 import (
 	"encoding/hex"
+	"net/http"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/astaxie/beego"
 )
+
+const defaultAuthCryptKey = "1234567812345678"
 
 type AuthController struct {
 	beego.Controller
@@ -18,20 +21,25 @@ func (s *AuthController) GetAuthKey() {
 		s.Data["json"] = m
 		s.ServeJSON()
 	}()
-	if cryptKey := beego.AppConfig.String("auth_crypt_key"); len(cryptKey) != 16 {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
 		m["status"] = 0
 		return
-	} else {
-		b, err := crypt.AesEncrypt([]byte(beego.AppConfig.String("auth_key")), []byte(cryptKey))
-		if err != nil {
-			m["status"] = 0
-			return
-		}
-		m["status"] = 1
-		m["crypt_auth_key"] = hex.EncodeToString(b)
-		m["crypt_type"] = "aes cbc"
+	}
+	authKey := beego.AppConfig.String("auth_key")
+	cryptKey := beego.AppConfig.String("auth_crypt_key")
+	if authKey == "" || len(cryptKey) != 16 || cryptKey == defaultAuthCryptKey {
+		m["status"] = 0
 		return
 	}
+	b, err := crypt.AesEncrypt([]byte(authKey), []byte(cryptKey))
+	if err != nil {
+		m["status"] = 0
+		return
+	}
+	m["status"] = 1
+	m["crypt_auth_key"] = hex.EncodeToString(b)
+	m["crypt_type"] = "aes cbc"
 }
 
 func (s *AuthController) GetTime() {

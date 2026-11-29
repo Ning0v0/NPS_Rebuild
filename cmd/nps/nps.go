@@ -200,6 +200,7 @@ func run() {
 		os.Exit(0)
 	}
 	logs.Info("the version of server is %s ,allow client core version to be %s", version.VERSION, version.GetVersion())
+	warnInsecureDefaults()
 	connection.InitConnectionService()
 	//crypt.InitTls(filepath.Join(common.GetRunPath(), "conf", "server.pem"), filepath.Join(common.GetRunPath(), "conf", "server.key"))
 	crypt.InitTls()
@@ -210,4 +211,16 @@ func run() {
 		timeout = 60
 	}
 	go server.StartNewServer(bridgePort, task, beego.AppConfig.String("bridge_type"), timeout)
+}
+
+func warnInsecureDefaults() {
+	if beego.AppConfig.String("web_username") == "admin" && beego.AppConfig.String("web_password") == "123" {
+		logs.Warn("SECURITY WARNING: default web admin credentials (admin/123) are configured; please change web_username/web_password in conf/nps.conf")
+	}
+	if beego.AppConfig.String("auth_crypt_key") == "1234567812345678" {
+		logs.Warn("SECURITY WARNING: default auth_crypt_key is configured; /auth/getauthkey is disabled until a custom 16-byte key is set")
+	}
+	if beego.AppConfig.String("public_vkey") == "123" {
+		logs.Warn("SECURITY WARNING: default public_vkey (123) is active in conf/nps.conf")
+	}
 }

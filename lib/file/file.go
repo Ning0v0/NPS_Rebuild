@@ -139,7 +139,11 @@ func (s *JsonDb) GetHostId() int32 {
 func loadSyncMapFromFile(filePath string, f func(value string)) {
 	b, err := common.ReadAllFromFile(filePath)
 	if err != nil {
-		panic(err)
+		if os.IsNotExist(err) {
+			return
+		}
+		logs.Error("read %s error: %v", filePath, err)
+		return
 	}
 	for _, v := range strings.Split(string(b), "\n"+common.CONN_DATA_SEQ) {
 		f(v)
