@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	portsMu        sync.RWMutex
 	ports          []int
 	serverStatusMu sync.RWMutex
 	ServerStatus   []map[string]interface{}
@@ -42,7 +43,10 @@ func GetServerStatusSnapshots() []map[string]interface{} {
 
 func InitAllowPort() {
 	p := beego.AppConfig.DefaultString("allow_ports", "")
-	ports = common.GetPorts(p)
+	parsed := common.GetPorts(p)
+	portsMu.Lock()
+	ports = parsed
+	portsMu.Unlock()
 }
 
 func TestServerPort(p int, m string) (b bool) {
@@ -52,8 +56,11 @@ func TestServerPort(p int, m string) (b bool) {
 	if p > 65535 || p < 1 {
 		return false
 	}
-	if len(ports) != 0 {
-		if !common.InIntArr(ports, p) {
+	portsMu.RLock()
+	allowed := ports
+	portsMu.RUnlock()
+	if len(allowed) != 0 {
+		if !common.InIntArr(allowed, p) {
 			return false
 		}
 	}

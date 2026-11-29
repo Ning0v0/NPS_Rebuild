@@ -92,3 +92,21 @@ func TestPasswordHashingAndLegacyFallback(t *testing.T) {
 		t.Fatal("expected legacy plaintext fallback to fail on mismatch")
 	}
 }
+
+func TestClientHelloUnmarshalRejectsMalformed(t *testing.T) {
+	m := new(ClientHelloMsg)
+	// Wrong handshake type (0x02 ServerHello instead of 0x01 ClientHello)
+	badType := make([]byte, 50)
+	badType[0] = 2
+	badType[3] = 46
+	if m.Unmarshal(badType) {
+		t.Fatal("expected non-ClientHello handshake to be rejected")
+	}
+	// Truncated message length > buffer
+	badLen := make([]byte, 50)
+	badLen[0] = 1
+	badLen[2] = 0xff
+	if m.Unmarshal(badLen) {
+		t.Fatal("expected oversized handshake length to be rejected")
+	}
+}

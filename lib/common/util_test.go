@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -131,5 +132,25 @@ func TestReadUDPDatagramMalformedNoPanicAndIPv6(t *testing.T) {
 	got, err := ReadUDPDatagram(&buf)
 	if err != nil || string(got.Data) != "dns-query" || got.Header.Addr.Port != 5353 {
 		t.Fatalf("ReadUDPDatagram round-trip failed: %+v (%v)", got, err)
+	}
+}
+
+func TestGetEnvMapPreservesEqualsAndHeaderSanitization(t *testing.T) {
+	t.Setenv("NPS_TEST_B64", "YWJj==123=")
+	env := GetEnvMap()
+	if env["NPS_TEST_B64"] != "YWJj==123=" {
+		t.Fatalf("GetEnvMap dropped value containing '=': %q", env["NPS_TEST_B64"])
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+	ChangeHostAndHeader(req, "safe.host\r\nX-Injected: evil", "X-Test: val\rInjected\nBad Header Name: nope", "127.0.0.1:1234", true)
+	if strings.ContainsAny(req.Host, "\r\n") {
+		t.Fatalf("CRLF was not stripped from Host: %q", req.Host)
+	}
+	if strings.ContainsAny(req.Header.Get("X-Test"), "\r\n") || req.Header.Get("X-Test") != "valInjected" {
+		t.Fatalf("CR was not stripped from header value: %q", req.Header.Get("X-Test"))
+	}
+	if req.Header.Get("Bad Header Name") != "" {
+		t.Fatalf("invalid header name with spaces should be rejected")
 	}
 }

@@ -2,22 +2,31 @@ package main
 
 import (
 	"C"
+	"sync"
+
 	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/beego/beego/v2/core/logs"
 )
 
-var cl *client.TRPClient
+var (
+	sdkMu sync.Mutex
+	cl    *client.TRPClient
+)
 
 //export StartClientByVerifyKey
 func StartClientByVerifyKey(serverAddr, verifyKey, connType, proxyUrl *C.char) int {
 	_ = logs.SetLogger("store")
-	if cl != nil {
-		cl.Close()
+	newCli := client.NewRPClient(C.GoString(serverAddr), C.GoString(verifyKey), C.GoString(connType), C.GoString(proxyUrl), nil, 60)
+	sdkMu.Lock()
+	oldCli := cl
+	cl = newCli
+	sdkMu.Unlock()
+	if oldCli != nil {
+		oldCli.Close()
 	}
-	cl = client.NewRPClient(C.GoString(serverAddr), C.GoString(verifyKey), C.GoString(connType), C.GoString(proxyUrl), nil, 60)
-	cl.Start()
+	newCli.Start()
 	return 1
 }
 
@@ -28,8 +37,12 @@ func GetClientStatus() int {
 
 //export CloseClient
 func CloseClient() {
-	if cl != nil {
-		cl.Close()
+	sdkMu.Lock()
+	oldCli := cl
+	cl = nil
+	sdkMu.Unlock()
+	if oldCli != nil {
+		oldCli.Close()
 	}
 }
 

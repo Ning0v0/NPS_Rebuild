@@ -9,8 +9,10 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-w -s" -o /out/nps ./cmd/nps
 
 FROM scratch
+LABEL org.opencontainers.image.source="https://github.com/Ning0v0/NPS_Rebuild"
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /out/nps /nps
 COPY --from=builder /src/web /web
 VOLUME /conf
+EXPOSE 80 443 8024 8080
 ENTRYPOINT ["/nps"]

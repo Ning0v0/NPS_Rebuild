@@ -71,16 +71,23 @@ func (s *TunnelModeServer) Close() error {
 //web管理方式
 type WebServer struct {
 	BaseServer
-	mu      sync.Mutex
-	httpSrv *http.Server
+	mu       sync.Mutex
+	httpSrv  *http.Server
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 //开始
 func (s *WebServer) Start() error {
 	p, _ := beego.AppConfig.Int("web_port")
 	if p == 0 {
-		stop := make(chan struct{})
-		<-stop
+		s.mu.Lock()
+		ch := s.stopCh
+		s.mu.Unlock()
+		if ch != nil {
+			<-ch
+		}
+		return nil
 	}
 	beego.BConfig.WebConfig.Session.SessionOn = true
 	beego.BConfig.WebConfig.Session.SessionName = "nps_session"
@@ -140,6 +147,13 @@ func (s *WebServer) Start() error {
 }
 
 func (s *WebServer) Close() error {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+		s.mu.Unlock()
+	})
 	s.mu.Lock()
 	srv := s.httpSrv
 	s.mu.Unlock()
@@ -151,7 +165,9 @@ func (s *WebServer) Close() error {
 
 //new
 func NewWebServer(bridge *bridge.Bridge) *WebServer {
-	s := new(WebServer)
+	s := &WebServer{
+		stopCh: make(chan struct{}),
+	}
 	s.bridge = bridge
 	return s
 }
@@ -171,12 +187,14 @@ func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
 
 //http proxy
 func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
+	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	_, addr, rb, err, r := c.GetHost()
 	if err != nil {
 		_ = c.Close()
 		logs.Info(err)
 		return err
 	}
+	_ = c.SetReadDeadline(time.Time{})
 	if err := s.auth(r, c, s.task.Client.Cnf.U, s.task.Client.Cnf.P); err != nil {
 		return err
 	}

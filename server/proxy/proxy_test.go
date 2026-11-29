@@ -240,6 +240,10 @@ func TestCloseBeforeStartDoesNotPanic(t *testing.T) {
 	if err := NewSock5ModeServer(dialBridge{}, &file.Tunnel{}).Close(); err != nil {
 		t.Fatalf("Sock5ModeServer.Close: %v", err)
 	}
+	ws := NewWebServer(nil)
+	if err := ws.Close(); err != nil {
+		t.Fatalf("WebServer.Close: %v", err)
+	}
 }
 
 func TestP2PServerDropsUnknownUnauthenticatedKeys(t *testing.T) {

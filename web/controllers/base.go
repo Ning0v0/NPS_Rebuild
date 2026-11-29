@@ -243,7 +243,17 @@ func (s *BaseController) ajaxTable(list interface{}, cnt int, recordsTotal int, 
 }
 
 func (s *BaseController) getAjaxParams() (start, limit int) {
-	return s.getIntNoErr("offset"), s.getIntNoErr("limit")
+	start = s.getIntNoErr("offset")
+	limit = s.getIntNoErr("limit")
+	if start < 0 {
+		start = 0
+	}
+	if limit < 0 {
+		limit = 0
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	return start, limit
 }
 
 func (s *BaseController) setInfo(name string) {

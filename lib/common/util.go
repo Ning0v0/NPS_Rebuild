@@ -98,18 +98,35 @@ func Getverifyval(vkey string) string {
 	return crypt.Md5(vkey)
 }
 
-// ChangeHostAndHeader applies custom host/header overrides and optional forwarding headers (IPv4/IPv6 safe).
+func sanitizeHeaderToken(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(s))
+}
+
+func isValidHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c <= 0x20 || c >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ChangeHostAndHeader applies custom host/header overrides and optional forwarding headers (IPv4/IPv6 & CRLF safe).
 func ChangeHostAndHeader(r *http.Request, host string, header string, addr string, addOrigin bool) {
-	if host != "" {
-		r.Host = host
+	if cleanHost := sanitizeHeaderToken(host); cleanHost != "" {
+		r.Host = cleanHost
 	}
 	if header != "" {
 		for _, v := range strings.Split(header, "\n") {
 			hd := strings.SplitN(v, ":", 2)
 			if len(hd) == 2 {
-				k := strings.TrimSpace(hd[0])
-				val := strings.TrimSpace(hd[1])
-				if k != "" {
+				k := sanitizeHeaderToken(hd[0])
+				val := sanitizeHeaderToken(hd[1])
+				if isValidHeaderName(k) {
 					r.Header.Set(k, val)
 				}
 			}
@@ -119,7 +136,7 @@ func ChangeHostAndHeader(r *http.Request, host string, header string, addr strin
 	if addOrigin && clientIP != "" {
 		xff := clientIP
 		if prior, ok := r.Header["X-Forwarded-For"]; ok && len(prior) > 0 {
-			xff = strings.Join(prior, ", ") + ", " + clientIP
+			xff = sanitizeHeaderToken(strings.Join(prior, ", ")) + ", " + clientIP
 		}
 		r.Header.Set("X-Forwarded-For", xff)
 		r.Header.Set("X-Real-IP", clientIP)
@@ -350,14 +367,12 @@ func ParseStr(str string) (string, error) {
 	return w.String(), nil
 }
 
-//get env
+// GetEnvMap returns all process environment variables, preserving '=' inside values.
 func GetEnvMap() map[string]string {
 	m := make(map[string]string)
-	environ := os.Environ()
-	for i := range environ {
-		tmp := strings.Split(environ[i], "=")
-		if len(tmp) == 2 {
-			m[tmp[0]] = tmp[1]
+	for _, entry := range os.Environ() {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			m[k] = v
 		}
 	}
 	return m
