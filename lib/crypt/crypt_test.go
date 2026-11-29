@@ -2,6 +2,10 @@ package crypt
 
 import (
 	"bytes"
+	"crypto/tls"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -109,4 +113,65 @@ func TestClientHelloUnmarshalRejectsMalformed(t *testing.T) {
 	if m.Unmarshal(badLen) {
 		t.Fatal("expected oversized handshake length to be rejected")
 	}
+}
+
+func TestHmacSha256AndStrictClientTLSVerification(t *testing.T) {
+	sig1 := HmacSha256("secret", "1700000000\nPOST\n/client/list")
+	sig2 := HmacSha256("secret", "1700000000\nPOST\n/client/del")
+	if len(sig1) != 64 || sig1 == sig2 {
+		t.Fatalf("unexpected HMAC-SHA256 outputs: %q vs %q", sig1, sig2)
+	}
+
+	tmp := t.TempDir()
+	rawCert, rawKey, err := generateKeyPair("localhost")
+	if err != nil {
+		t.Fatalf("generateKeyPair: %v", err)
+	}
+	certPath := filepath.Join(tmp, "srv.pem")
+	keyPath := filepath.Join(tmp, "srv.key")
+	if err := os.WriteFile(certPath, rawCert, 0600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, rawKey, 0600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+
+	if err := InitTlsFromFiles(certPath, keyPath); err != nil {
+		t.Fatalf("InitTlsFromFiles: %v", err)
+	}
+	if err := InitClientTls(certPath, "localhost"); err != nil {
+		t.Fatalf("InitClientTls: %v", err)
+	}
+	defer func() { _ = InitClientTls("", "") }()
+
+	// Valid cert matches pinned CA -> handshake succeeds
+	c1, c2 := net.Pipe()
+	srv := NewTlsServerConn(c1).(*tls.Conn)
+	cli := NewTlsClientConn(c2).(*tls.Conn)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Handshake()
+	}()
+	if err := cli.Handshake(); err != nil {
+		t.Fatalf("expected verified TLS handshake to succeed: %v", err)
+	}
+	_ = cli.Close()
+	_ = srv.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("server handshake failed: %v", err)
+	}
+
+	// Wrong server cert (simulated MITM) must be rejected by strict client verification
+	InitTls() // regenerate a different untrusted cert on server
+	c3, c4 := net.Pipe()
+	srvBad := NewTlsServerConn(c3).(*tls.Conn)
+	cliStrict := NewTlsClientConn(c4).(*tls.Conn)
+	go func() {
+		_ = srvBad.Handshake()
+		_ = srvBad.Close()
+	}()
+	if err := cliStrict.Handshake(); err == nil {
+		t.Fatal("expected strict TLS client to reject untrusted MITM certificate")
+	}
+	_ = cliStrict.Close()
 }

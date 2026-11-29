@@ -314,21 +314,19 @@ func (Self *receiveWindow) readFromQueue(p []byte, id int32) (n int, err error) 
 	pOff := 0
 	l := 0
 copyData:
-	if Self.off == uint32(Self.element.L) {
-		// on the first Read method invoked, Self.off and Self.element.l
-		// both zero value
-		listEle.Put(Self.element)
+	if Self.element == nil || Self.off == uint32(Self.element.L) {
+		if Self.element != nil {
+			listEle.Put(Self.element)
+			Self.element = nil
+		}
 		if Self.closeOp.Load() {
 			return 0, io.EOF
 		}
 		Self.element, err = Self.bufQueue.Pop()
-		// if the queue is empty, Pop method will wait until one element push
-		// into the queue successful, or timeout.
-		// timer start on timeout parameter is set up
 		Self.off = 0
 		if err != nil {
-			Self.CloseWindow() // also close the window, to avoid read twice
-			return             // queue receive stop or time out, break the loop and return
+			Self.CloseWindow()
+			return
 		}
 	}
 	l = copy(p[pOff:], Self.element.Buf[Self.off:Self.element.L])
@@ -426,10 +424,8 @@ type sendWindow struct {
 	window
 	buf       []byte
 	setSizeCh chan struct{}
+	timeoutMu sync.Mutex
 	timeout   time.Time
-	// send window receive the receive window max size and read size
-	// done size store the size send window has send, send and read will be totally equal
-	// so send minus read, send window can get the current window size remaining
 }
 
 func (Self *sendWindow) New(mux *Mux) {
@@ -572,8 +568,11 @@ start:
 }
 
 func (Self *sendWindow) waitReceiveWindow() (err error) {
-	t := Self.timeout.Sub(time.Now())
-	if t < 0 { // not set the timeout, wait for it as long as connection close
+	Self.timeoutMu.Lock()
+	deadline := Self.timeout
+	Self.timeoutMu.Unlock()
+
+	if deadline.IsZero() {
 		select {
 		case _, ok := <-Self.setSizeCh:
 			if !ok {
@@ -584,9 +583,12 @@ func (Self *sendWindow) waitReceiveWindow() (err error) {
 			return errors.New("conn.writeWindow: window closed")
 		}
 	}
+	t := time.Until(deadline)
+	if t <= 0 {
+		return errors.New("conn.writeWindow: write to time out")
+	}
 	timer := time.NewTimer(t)
 	defer timer.Stop()
-	// waiting for receive usable window size, or timeout
 	select {
 	case _, ok := <-Self.setSizeCh:
 		if !ok {
@@ -629,8 +631,9 @@ func (Self *sendWindow) WriteFull(buf []byte, id int32) (n int, err error) {
 }
 
 func (Self *sendWindow) SetTimeOut(t time.Time) {
-	// waiting for receive a receive window size
+	Self.timeoutMu.Lock()
 	Self.timeout = t
+	Self.timeoutMu.Unlock()
 }
 
 type writeBandwidth struct {

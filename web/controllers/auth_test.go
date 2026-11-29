@@ -567,3 +567,42 @@ allow_user_register = true
 		return true
 	})
 }
+
+func TestHMACSHA256HeaderAPIAuth(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+auth_key = hmac_strong_api_secret
+metrics_enabled = false
+`)
+
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	listSig := crypt.HmacSha256("hmac_strong_api_secret", ts+"\nPOST\n/client/list")
+
+	rrOk := doReq(http.MethodPost, "/client/list", url.Values{"offset": {"0"}, "limit": {"10"}}, nil, map[string]string{
+		"X-NPS-Signature": listSig,
+		"X-NPS-Timestamp": ts,
+	})
+	if rrOk.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid HMAC-SHA256 header auth, got %d (%s)", rrOk.Code, rrOk.Body.String())
+	}
+
+	// Replaying the same signature against a different endpoint (/client/del) must be rejected!
+	rrTamper := doReq(http.MethodPost, "/client/del", url.Values{"id": {"1"}}, nil, map[string]string{
+		"X-NPS-Signature": listSig,
+		"X-NPS-Timestamp": ts,
+	})
+	if rrTamper.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when replaying HMAC signature on different path, got %d", rrTamper.Code)
+	}
+
+	// Valid HMAC-SHA256 also works for /metrics
+	metricsSig := crypt.HmacSha256("hmac_strong_api_secret", ts+"\nGET\n/metrics")
+	rrMet := doReq(http.MethodGet, "/metrics", nil, nil, map[string]string{
+		"X-NPS-Signature": metricsSig,
+		"X-NPS-Timestamp": ts,
+	})
+	if rrMet.Code != http.StatusOK || !strings.Contains(rrMet.Body.String(), "nps_clients_total") {
+		t.Fatalf("expected 200 on /metrics with HMAC-SHA256 auth, got %d", rrMet.Code)
+	}
+}

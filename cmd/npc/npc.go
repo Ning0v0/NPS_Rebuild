@@ -4,6 +4,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/config"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/install"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
@@ -40,6 +41,8 @@ var (
 	stunAddr       = flag.String("stun_addr", "stun.stunprotocol.org:3478", "stun server address (eg:stun.stunprotocol.org:3478)")
 	ver            = flag.Bool("version", false, "show current version")
 	disconnectTime = flag.Int("disconnect_timeout", 60, "not receiving check packet times, until timeout will disconnect the client")
+	tlsCAFile      = flag.String("tls_ca", "", "CA certificate PEM file to verify server TLS certificate on crypt=true tunnels")
+	tlsServerName  = flag.String("tls_server_name", "", "Expected server TLS hostname/SAN when -tls_ca is configured")
 )
 
 func main() {
@@ -207,6 +210,13 @@ func (p *npc) run() error {
 
 func run() {
 	common.InitPProfFromArg(*pprofAddr)
+	if *tlsCAFile != "" {
+		if err := crypt.InitClientTls(*tlsCAFile, *tlsServerName); err != nil {
+			logs.Error("failed to initialize client TLS verification: %v", err)
+			os.Exit(1)
+		}
+		logs.Info("strict server TLS certificate verification enabled using CA %s", *tlsCAFile)
+	}
 	//p2p or secret command
 	if *password != "" {
 		commonConfig := new(config.CommonConfig)

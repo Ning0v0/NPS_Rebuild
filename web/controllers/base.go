@@ -36,6 +36,26 @@ func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) b
 	return crypt.ConstantTimeEqual(strings.ToLower(md5Key), expected)
 }
 
+// isValidHMACAPIAuth verifies modern header-based HMAC-SHA256 request signatures:
+// X-NPS-Signature = hex(HMAC-SHA256(auth_key, timestamp + "\n" + method + "\n" + path))
+// X-NPS-Timestamp = unix timestamp (within +-20s window)
+func isValidHMACAPIAuth(sig, tsHeader, method, reqPath, configKey string, now int64) bool {
+	if configKey == "" || sig == "" || tsHeader == "" {
+		return false
+	}
+	ts, err := strconv.ParseInt(strings.TrimSpace(tsHeader), 10, 64)
+	if err != nil {
+		return false
+	}
+	diff := now - ts
+	if diff < -20 || diff > 20 {
+		return false
+	}
+	msg := strconv.FormatInt(ts, 10) + "\n" + strings.ToUpper(method) + "\n" + reqPath
+	expected := crypt.HmacSha256(configKey, msg)
+	return crypt.ConstantTimeEqual(strings.ToLower(strings.TrimSpace(sig)), expected)
+}
+
 func (s *BaseController) isAdmin() bool {
 	return s.isAdminUser
 }
@@ -81,13 +101,16 @@ func (s *BaseController) Prepare() {
 	s.actionName = strings.ToLower(actionName)
 
 	// Web API verification:
-	// param 1 is md5(auth_key + timestamp)
-	// param 2 is timestamp (within +-20s window)
-	// Requires auth_key to be non-empty in configuration.
+	// Preferred: HMAC-SHA256 headers (X-NPS-Signature + X-NPS-Timestamp)
+	// Legacy compatible: auth_key=md5(config_auth_key+timestamp) & timestamp (within +-20s)
+	nowUnix := time.Now().Unix()
 	md5Key := s.GetString("auth_key")
 	timestamp := s.getIntNoErr("timestamp")
 	configKey := beego.AppConfig.DefaultString("auth_key", "")
-	if isValidAPIAuth(md5Key, timestamp, configKey, time.Now().Unix()) {
+	hmacSig := s.Ctx.Input.Header("X-NPS-Signature")
+	hmacTs := s.Ctx.Input.Header("X-NPS-Timestamp")
+	if isValidHMACAPIAuth(hmacSig, hmacTs, s.Ctx.Request.Method, s.Ctx.Request.URL.Path, configKey, nowUnix) ||
+		isValidAPIAuth(md5Key, timestamp, configKey, nowUnix) {
 		s.apiAuthed = true
 		s.isAdminUser = true
 		s.Data["isAdmin"] = true

@@ -205,8 +205,10 @@ func run() {
 	logs.Info("the version of server is %s ,allow client core version to be %s", version.VERSION, version.GetVersion())
 	warnInsecureDefaults()
 	connection.InitConnectionService()
-	//crypt.InitTls(filepath.Join(common.GetRunPath(), "conf", "server.pem"), filepath.Join(common.GetRunPath(), "conf", "server.key"))
-	crypt.InitTls()
+	if err := crypt.InitTlsFromFiles(beego.AppConfig.DefaultString("bridge_tls_cert_file", ""), beego.AppConfig.DefaultString("bridge_tls_key_file", "")); err != nil {
+		logs.Warn("load bridge TLS certificate failed (%v), falling back to ephemeral self-signed certificate", err)
+		crypt.InitTls()
+	}
 	tool.InitAllowPort()
 	daemon.RegisterReloadHook(tool.InitAllowPort)
 	tool.StartSystemInfo()

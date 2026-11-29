@@ -118,3 +118,22 @@ func TestWindowBufferPoolShortSliceNoPanic(t *testing.T) {
 	}
 	windowBuff.Put(buf)
 }
+
+func TestSendWindowExpiredDeadlineReturnsImmediately(t *testing.T) {
+	sw := new(sendWindow)
+	sw.New(nil)
+	sw.SetTimeOut(time.Now().Add(-time.Second))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sw.waitReceiveWindow()
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected timeout error on expired write deadline")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitReceiveWindow hung instead of timing out immediately on expired deadline")
+	}
+}

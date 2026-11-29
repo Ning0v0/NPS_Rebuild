@@ -74,10 +74,12 @@ func (h *HealthController) Healthz() {
 func (h *HealthController) Metrics() {
 	metricsEnabled, _ := beego.AppConfig.Bool("metrics_enabled")
 	if !metricsEnabled {
+		nowUnix := time.Now().Unix()
 		md5Key := h.GetString("auth_key")
 		ts, _ := h.GetInt("timestamp", 0)
 		cfgKey := beego.AppConfig.DefaultString("auth_key", "")
-		isAuthedAPI := isValidAPIAuth(md5Key, ts, cfgKey, time.Now().Unix())
+		isAuthedAPI := isValidHMACAPIAuth(h.Ctx.Input.Header("X-NPS-Signature"), h.Ctx.Input.Header("X-NPS-Timestamp"), h.Ctx.Request.Method, h.Ctx.Request.URL.Path, cfgKey, nowUnix) ||
+			isValidAPIAuth(md5Key, ts, cfgKey, nowUnix)
 		isAdminSess, _ := h.GetSession("isAdmin").(bool)
 		isAuthedSess := h.GetSession("auth") == true && isAdminSess
 		if !isAuthedAPI && !isAuthedSess {
