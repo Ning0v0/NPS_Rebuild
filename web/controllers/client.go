@@ -9,6 +9,13 @@ import (
 	beego "github.com/beego/beego/v2/server/web"
 )
 
+func nonNegative(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
 type ClientController struct {
 	BaseController
 }
@@ -99,15 +106,15 @@ func (s *ClientController) Add() {
 			Crypt:    s.getBoolNoErr("crypt"),
 		},
 		ConfigConnAllow: s.getBoolNoErr("config_conn_allow"),
-		RateLimit:       s.getIntNoErr("rate_limit"),
-		MaxConn:         s.getIntNoErr("max_conn"),
+		RateLimit:       nonNegative(s.getIntNoErr("rate_limit")),
+		MaxConn:         nonNegative(s.getIntNoErr("max_conn")),
 		WebUserName:     s.getEscapeString("web_username"),
 		WebPassword:     webPass,
-		MaxTunnelNum:    s.getIntNoErr("max_tunnel"),
+		MaxTunnelNum:    nonNegative(s.getIntNoErr("max_tunnel")),
 		Flow: &file.Flow{
 			ExportFlow: 0,
 			InletFlow:  0,
-			FlowLimit:  int64(s.getIntNoErr("flow_limit")),
+			FlowLimit:  int64(nonNegative(s.getIntNoErr("flow_limit"))),
 		},
 	}
 	if err := file.GetDb().NewClient(t); err != nil {
@@ -182,10 +189,10 @@ func (s *ClientController) Edit() {
 			}
 			c.VerifyKey = newVkey
 		}
-		c.Flow.FlowLimit = int64(s.getIntNoErr("flow_limit"))
-		c.RateLimit = s.getIntNoErr("rate_limit")
-		c.MaxConn = s.getIntNoErr("max_conn")
-		c.MaxTunnelNum = s.getIntNoErr("max_tunnel")
+		c.Flow.FlowLimit = int64(nonNegative(s.getIntNoErr("flow_limit")))
+		c.RateLimit = nonNegative(s.getIntNoErr("rate_limit"))
+		c.MaxConn = nonNegative(s.getIntNoErr("max_conn"))
+		c.MaxTunnelNum = nonNegative(s.getIntNoErr("max_tunnel"))
 		c.ConfigConnAllow = s.getBoolNoErr("config_conn_allow")
 	}
 	c.Remark = s.getEscapeString("remark")

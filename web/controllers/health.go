@@ -78,8 +78,17 @@ func (h *HealthController) Metrics() {
 		md5Key := h.GetString("auth_key")
 		ts, _ := h.GetInt("timestamp", 0)
 		cfgKey := beego.AppConfig.DefaultString("auth_key", "")
-		isAuthedAPI := isValidHMACAPIAuth(h.Ctx.Input.Header("X-NPS-Signature"), h.Ctx.Input.Header("X-NPS-Timestamp"), h.Ctx.Request.Method, h.Ctx.Request.URL.Path, cfgKey, nowUnix) ||
-			isValidAPIAuth(md5Key, ts, cfgKey, nowUnix)
+		isAuthedAPI := isValidHMACAPIAuth(
+			h.Ctx.Input.Header("X-NPS-Signature"),
+			h.Ctx.Input.Header("X-NPS-Timestamp"),
+			h.Ctx.Input.Header("X-NPS-Nonce"),
+			h.Ctx.Input.Header("X-NPS-Body-SHA256"),
+			h.Ctx.Input.RequestBody,
+			h.Ctx.Request.Method,
+			h.Ctx.Request.URL.Path,
+			cfgKey,
+			nowUnix,
+		) || isValidAPIAuth(md5Key, ts, cfgKey, nowUnix)
 		isAdminSess, _ := h.GetSession("isAdmin").(bool)
 		isAuthedSess := h.GetSession("auth") == true && isAdminSess
 		if !isAuthedAPI && !isAuthedSess {

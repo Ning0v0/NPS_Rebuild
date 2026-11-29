@@ -1,6 +1,7 @@
 package controllers_test
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -37,6 +38,7 @@ func setupTestWebApp(t *testing.T, confBody string) string {
 	if err := beego.LoadAppConfig("ini", confPath); err != nil {
 		t.Fatalf("LoadAppConfig: %v", err)
 	}
+	beego.BConfig.CopyRequestBody = true
 	beego.BConfig.WebConfig.Session.SessionOn = true
 	beego.BConfig.WebConfig.Session.SessionName = "nps_test_session"
 	beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly = false
@@ -604,5 +606,84 @@ metrics_enabled = false
 	})
 	if rrMet.Code != http.StatusOK || !strings.Contains(rrMet.Body.String(), "nps_clients_total") {
 		t.Fatalf("expected 200 on /metrics with HMAC-SHA256 auth, got %d", rrMet.Code)
+	}
+
+	// Nonce + Body SHA-256 prevents replay AND body tampering
+	formVals := url.Values{"offset": {"0"}, "limit": {"10"}}
+	encodedBody := []byte(formVals.Encode())
+	sum := sha256.Sum256(encodedBody)
+	bodyHex := hex.EncodeToString(sum[:])
+	nonce := "unique-nonce-v0278-1"
+	signedWithNonce := crypt.HmacSha256("hmac_strong_api_secret", ts+"\n"+nonce+"\nPOST\n/client/list\n"+bodyHex)
+	nonceHeaders := map[string]string{
+		"X-NPS-Signature":   signedWithNonce,
+		"X-NPS-Timestamp":   ts,
+		"X-NPS-Nonce":       nonce,
+		"X-NPS-Body-SHA256": bodyHex,
+	}
+	if rr1 := doReq(http.MethodPost, "/client/list", formVals, nil, nonceHeaders); rr1.Code != http.StatusOK {
+		t.Fatalf("expected first nonce+body signed request to succeed, got %d (%s)", rr1.Code, rr1.Body.String())
+	}
+	// Exact same nonce replayed must be rejected!
+	if rrReplay := doReq(http.MethodPost, "/client/list", formVals, nil, nonceHeaders); rrReplay.Code != http.StatusUnauthorized {
+		t.Fatalf("expected replayed nonce to return 401, got %d", rrReplay.Code)
+	}
+	// Tampered body with fresh nonce must be rejected!
+	nonce2 := "unique-nonce-v0278-2"
+	sig2 := crypt.HmacSha256("hmac_strong_api_secret", ts+"\n"+nonce2+"\nPOST\n/client/list\n"+bodyHex)
+	tamperedForm := url.Values{"offset": {"0"}, "limit": {"999"}}
+	if rrBodyTamper := doReq(http.MethodPost, "/client/list", tamperedForm, nil, map[string]string{
+		"X-NPS-Signature":   sig2,
+		"X-NPS-Timestamp":   ts,
+		"X-NPS-Nonce":       nonce2,
+		"X-NPS-Body-SHA256": bodyHex,
+	}); rrBodyTamper.Code != http.StatusUnauthorized {
+		t.Fatalf("expected tampered body to return 401, got %d", rrBodyTamper.Code)
+	}
+}
+
+func TestTrustedProxiesAndNegativeQuotaClamping(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+trusted_proxies = 127.0.0.1,10.0.0.0/8
+`)
+
+	// Attacker behind trusted proxy (127.0.0.1) with X-Forwarded-For=198.51.100.1 fails 10 times
+	for i := 0; i < 10; i++ {
+		_ = doReq(http.MethodPost, "/login/verify", url.Values{
+			"username": {"admin"},
+			"password": {"wrong"},
+		}, nil, map[string]string{"X-Forwarded-For": "198.51.100.1"})
+	}
+	// Another legitimate user behind the same proxy (X-Forwarded-For=198.51.100.2) must NOT be locked out!
+	rrLegit := doReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, map[string]string{"X-Forwarded-For": "198.51.100.2"})
+	var lr map[string]interface{}
+	if err := json.Unmarshal(rrLegit.Body.Bytes(), &lr); err != nil || lr["status"] != float64(1) {
+		t.Fatalf("legitimate user behind trusted proxy was wrongly locked out: %s", rrLegit.Body.String())
+	}
+
+	// Negative quotas in NewClient must clamp to 0
+	c := &file.Client{
+		Id:           77,
+		VerifyKey:    "vkey-neg-clamp-01",
+		Status:       true,
+		RateLimit:    -50,
+		MaxConn:      -10,
+		MaxTunnelNum: -5,
+		Cnf:          &file.Config{},
+		Flow:         &file.Flow{FlowLimit: -100},
+	}
+	if err := file.GetDb().NewClient(c); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Rate.Stop()
+	if c.RateLimit != 0 || c.MaxConn != 0 || c.MaxTunnelNum != 0 || c.Flow.FlowLimit != 0 {
+		t.Fatalf("expected negative quotas clamped to 0, got rate=%d conn=%d tun=%d flow=%d", c.RateLimit, c.MaxConn, c.MaxTunnelNum, c.Flow.FlowLimit)
 	}
 }

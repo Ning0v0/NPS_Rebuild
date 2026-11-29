@@ -89,6 +89,7 @@ func (s *WebServer) Start() error {
 		}
 		return nil
 	}
+	beego.BConfig.CopyRequestBody = true
 	beego.BConfig.WebConfig.Session.SessionOn = true
 	beego.BConfig.WebConfig.Session.SessionName = "nps_session"
 	beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly = false

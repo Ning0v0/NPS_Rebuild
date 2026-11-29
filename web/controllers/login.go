@@ -36,6 +36,56 @@ type record struct {
 	lastLoginTime     time.Time
 }
 
+func isIPTrustedProxy(ipStr string, trustedSpec string) bool {
+	if trustedSpec == "" {
+		return false
+	}
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	for _, entry := range strings.Split(trustedSpec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+				return true
+			}
+		} else if parsed := net.ParseIP(entry); parsed != nil && parsed.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveClientIP returns the real client IP. Only trusts X-Forwarded-For / X-Real-IP
+// when the direct peer RemoteAddr matches an entry in trusted_proxies.
+func resolveClientIP(r *http.Request) string {
+	directIP := clientRemoteIP(r.RemoteAddr)
+	trusted := beego.AppConfig.DefaultString("trusted_proxies", "")
+	if trusted == "" || !isIPTrustedProxy(directIP, trusted) {
+		return directIP
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(parts[i])
+			if net.ParseIP(candidate) == nil {
+				continue
+			}
+			if !isIPTrustedProxy(candidate, trusted) {
+				return candidate
+			}
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xri) != nil {
+		return xri
+	}
+	return directIP
+}
+
 func clientRemoteIP(remoteAddr string) string {
 	ip, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
@@ -76,7 +126,7 @@ func (self *LoginController) Verify() {
 
 func (self *LoginController) doLogin(username, password string, explicit bool) bool {
 	now := time.Now()
-	ip := clientRemoteIP(self.Ctx.Request.RemoteAddr)
+	ip := resolveClientIP(self.Ctx.Request)
 
 	ipRecordMu.Lock()
 	clearExpiredIPRecordsLocked(now)
@@ -206,7 +256,7 @@ func (self *LoginController) Register() {
 		_ = self.ServeJSON()
 		return
 	}
-	ip := clientRemoteIP(self.Ctx.Request.RemoteAddr)
+	ip := resolveClientIP(self.Ctx.Request)
 	if !allowRegisterForIP(ip, time.Now()) {
 		self.Ctx.Output.SetStatus(http.StatusTooManyRequests)
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "too many registration attempts, please try again later"}

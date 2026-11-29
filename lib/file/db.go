@@ -284,6 +284,18 @@ func (s *DbUtils) DelClient(id int) error {
 }
 
 func (s *DbUtils) NewClient(c *Client) error {
+	if c.RateLimit < 0 {
+		c.RateLimit = 0
+	}
+	if c.MaxConn < 0 {
+		c.MaxConn = 0
+	}
+	if c.MaxTunnelNum < 0 {
+		c.MaxTunnelNum = 0
+	}
+	if c.Flow != nil && c.Flow.FlowLimit < 0 {
+		c.Flow.FlowLimit = 0
+	}
 	var isNotSet bool
 	if c.WebUserName != "" && !s.VerifyUserName(c.WebUserName, c.Id) {
 		return errors.New("web login username duplicate, please reset")
@@ -314,6 +326,22 @@ reset:
 	s.JsonDb.Clients.Store(c.Id, c)
 	s.JsonDb.StoreClientsToJsonFile()
 	return nil
+}
+
+func (s *DbUtils) VerifySecretPassword(password string, excludeID int) bool {
+	if strings.TrimSpace(password) == "" {
+		return false
+	}
+	unique := true
+	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
+		v := value.(*Tunnel)
+		if v.Id != excludeID && (v.Mode == "secret" || v.Mode == "p2p") && v.Password == password {
+			unique = false
+			return false
+		}
+		return true
+	})
+	return unique
 }
 
 func (s *DbUtils) VerifyVkey(vkey string, id int) (res bool) {

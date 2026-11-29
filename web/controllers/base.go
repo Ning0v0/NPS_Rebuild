@@ -1,10 +1,13 @@
 package controllers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"html"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -13,6 +16,34 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/server"
 	beego "github.com/beego/beego/v2/server/web"
 )
+
+const (
+	hmacReplayTTL       = 60 * time.Second
+	maxHmacReplayNonces = 10000
+)
+
+var (
+	hmacReplayMu     sync.Mutex
+	hmacReplayNonces = make(map[string]time.Time)
+)
+
+func consumeHMACNonce(nonce string, now time.Time) bool {
+	hmacReplayMu.Lock()
+	defer hmacReplayMu.Unlock()
+	for k, exp := range hmacReplayNonces {
+		if now.After(exp) {
+			delete(hmacReplayNonces, k)
+		}
+	}
+	if _, seen := hmacReplayNonces[nonce]; seen {
+		return false
+	}
+	if len(hmacReplayNonces) >= maxHmacReplayNonces {
+		return false
+	}
+	hmacReplayNonces[nonce] = now.Add(hmacReplayTTL)
+	return true
+}
 
 type BaseController struct {
 	beego.Controller
@@ -37,9 +68,10 @@ func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) b
 }
 
 // isValidHMACAPIAuth verifies modern header-based HMAC-SHA256 request signatures:
-// X-NPS-Signature = hex(HMAC-SHA256(auth_key, timestamp + "\n" + method + "\n" + path))
-// X-NPS-Timestamp = unix timestamp (within +-20s window)
-func isValidHMACAPIAuth(sig, tsHeader, method, reqPath, configKey string, now int64) bool {
+//   - Standard:  HMAC-SHA256(auth_key, timestamp + "\n" + METHOD + "\n" + path)
+//   - With X-NPS-Nonce: HMAC-SHA256(auth_key, timestamp + "\n" + nonce + "\n" + METHOD + "\n" + path)
+//   - With X-NPS-Body-SHA256: appends "\n" + body_sha256 and verifies body digest matches actual payload.
+func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []byte, method, reqPath, configKey string, now int64) bool {
 	if configKey == "" || sig == "" || tsHeader == "" {
 		return false
 	}
@@ -51,9 +83,36 @@ func isValidHMACAPIAuth(sig, tsHeader, method, reqPath, configKey string, now in
 	if diff < -20 || diff > 20 {
 		return false
 	}
-	msg := strconv.FormatInt(ts, 10) + "\n" + strings.ToUpper(method) + "\n" + reqPath
-	expected := crypt.HmacSha256(configKey, msg)
-	return crypt.ConstantTimeEqual(strings.ToLower(strings.TrimSpace(sig)), expected)
+	nonce = strings.TrimSpace(nonce)
+	bodyHashHeader = strings.ToLower(strings.TrimSpace(bodyHashHeader))
+	if bodyHashHeader != "" {
+		sum := sha256.Sum256(rawBody)
+		if !crypt.ConstantTimeEqual(hex.EncodeToString(sum[:]), bodyHashHeader) {
+			return false
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(strconv.FormatInt(ts, 10))
+	sb.WriteByte('\n')
+	if nonce != "" {
+		sb.WriteString(nonce)
+		sb.WriteByte('\n')
+	}
+	sb.WriteString(strings.ToUpper(method))
+	sb.WriteByte('\n')
+	sb.WriteString(reqPath)
+	if bodyHashHeader != "" {
+		sb.WriteByte('\n')
+		sb.WriteString(bodyHashHeader)
+	}
+	expected := crypt.HmacSha256(configKey, sb.String())
+	if !crypt.ConstantTimeEqual(strings.ToLower(strings.TrimSpace(sig)), expected) {
+		return false
+	}
+	if nonce != "" {
+		return consumeHMACNonce(nonce, time.Unix(now, 0))
+	}
+	return true
 }
 
 func (s *BaseController) isAdmin() bool {
@@ -109,7 +168,9 @@ func (s *BaseController) Prepare() {
 	configKey := beego.AppConfig.DefaultString("auth_key", "")
 	hmacSig := s.Ctx.Input.Header("X-NPS-Signature")
 	hmacTs := s.Ctx.Input.Header("X-NPS-Timestamp")
-	if isValidHMACAPIAuth(hmacSig, hmacTs, s.Ctx.Request.Method, s.Ctx.Request.URL.Path, configKey, nowUnix) ||
+	hmacNonce := s.Ctx.Input.Header("X-NPS-Nonce")
+	hmacBodyHash := s.Ctx.Input.Header("X-NPS-Body-SHA256")
+	if isValidHMACAPIAuth(hmacSig, hmacTs, hmacNonce, hmacBodyHash, s.Ctx.Input.RequestBody, s.Ctx.Request.Method, s.Ctx.Request.URL.Path, configKey, nowUnix) ||
 		isValidAPIAuth(md5Key, timestamp, configKey, nowUnix) {
 		s.apiAuthed = true
 		s.isAdminUser = true

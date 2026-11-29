@@ -256,9 +256,14 @@ func (s *IndexController) Edit() {
 	if allowMultiIP {
 		t.ServerIp = s.getEscapeString("server_ip")
 	}
+	newPassword := s.getEscapeString("password")
+	if (newMode == "secret" || newMode == "p2p") && !file.GetDb().VerifySecretPassword(newPassword, id) {
+		s.ajaxErr("secret/p2p password must be non-empty and unique")
+		return
+	}
 	t.Mode = newMode
 	t.Target = &file.Target{TargetStr: s.getEscapeString("target")}
-	t.Password = s.getEscapeString("password")
+	t.Password = newPassword
 	t.Id = id
 	t.LocalPath = s.getEscapeString("local_path")
 	t.StripPre = s.getEscapeString("strip_pre")

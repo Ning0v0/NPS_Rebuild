@@ -59,7 +59,7 @@ func (s *AuthController) GetAuthKey() {
 		m["status"] = 0
 		return
 	}
-	if !allowAuthKeyRequest(clientRemoteIP(s.Ctx.Request.RemoteAddr), time.Now()) {
+	if !allowAuthKeyRequest(resolveClientIP(s.Ctx.Request), time.Now()) {
 		s.Ctx.Output.SetStatus(http.StatusTooManyRequests)
 		m["status"] = 0
 		return
