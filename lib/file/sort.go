@@ -1,36 +1,65 @@
 package file
 
 import (
-	"reflect"
 	"sort"
 	"sync"
 )
 
-// A data structure to hold a key/value pair.
 type Pair struct {
-	key        string //sort key
+	key        string
 	cId        int
 	order      string
-	clientFlow *Flow
+	inletFlow  int64
+	exportFlow int64
+	flowLimit  int64
 }
 
-// A slice of Pairs that implements sort.Interface to sort by Value.
 type PairList []*Pair
 
 func (p PairList) Swap(i, j int) { p[i], p[j] = p[j], p[i] }
 func (p PairList) Len() int      { return len(p) }
 func (p PairList) Less(i, j int) bool {
+	vi := p[i].metric()
+	vj := p[j].metric()
 	if p[i].order == "desc" {
-		return reflect.ValueOf(*p[i].clientFlow).FieldByName(p[i].key).Int() < reflect.ValueOf(*p[j].clientFlow).FieldByName(p[j].key).Int()
+		return vi < vj
 	}
-	return reflect.ValueOf(*p[i].clientFlow).FieldByName(p[i].key).Int() > reflect.ValueOf(*p[j].clientFlow).FieldByName(p[j].key).Int()
+	return vi > vj
 }
 
-// A function to turn a map into a PairList, then sort and return it.
-func sortClientByKey(m sync.Map, sortKey, order string) (res []int) {
+func (p *Pair) metric() int64 {
+	switch p.key {
+	case "InletFlow":
+		return p.inletFlow
+	case "ExportFlow":
+		return p.exportFlow
+	case "FlowLimit":
+		return p.flowLimit
+	default:
+		return 0
+	}
+}
+
+func sortClientByKey(m *sync.Map, sortKey, order string) (res []int) {
 	p := make(PairList, 0)
 	m.Range(func(key, value interface{}) bool {
-		p = append(p, &Pair{sortKey, value.(*Client).Id, order, value.(*Client).Flow})
+		c := value.(*Client)
+		var in, out, limit int64
+		if c.Flow != nil {
+			c.Flow.RLock()
+			in = c.Flow.InletFlow
+			out = c.Flow.ExportFlow
+			limit = c.Flow.FlowLimit
+			c.Flow.RUnlock()
+		}
+		p = append(p, &Pair{
+			key:        sortKey,
+			cId:        c.Id,
+			order:      order,
+			inletFlow:  in,
+			exportFlow: out,
+			flowLimit:  limit,
+		})
 		return true
 	})
 	sort.Sort(p)

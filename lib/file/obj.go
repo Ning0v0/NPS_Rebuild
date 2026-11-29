@@ -20,8 +20,21 @@ type Flow struct {
 func (s *Flow) Add(in, out int64) {
 	s.Lock()
 	defer s.Unlock()
-	s.InletFlow += int64(in)
-	s.ExportFlow += int64(out)
+	s.InletFlow += in
+	s.ExportFlow += out
+}
+
+func (s *Flow) Set(in, out int64) {
+	s.Lock()
+	defer s.Unlock()
+	s.InletFlow = in
+	s.ExportFlow = out
+}
+
+func (s *Flow) Snapshot() (in, out int64) {
+	s.RLock()
+	defer s.RUnlock()
+	return s.InletFlow, s.ExportFlow
 }
 
 type Config struct {
@@ -191,6 +204,8 @@ type MultiAccount struct {
 }
 
 func (s *Target) GetRandomTarget() (string, error) {
+	s.Lock()
+	defer s.Unlock()
 	if s.TargetArr == nil {
 		s.TargetArr = strings.Split(s.TargetStr, "\n")
 	}
@@ -200,8 +215,6 @@ func (s *Target) GetRandomTarget() (string, error) {
 	if len(s.TargetArr) == 0 {
 		return "", errors.New("all inward-bending targets are offline")
 	}
-	s.Lock()
-	defer s.Unlock()
 	if s.nowIndex >= len(s.TargetArr)-1 {
 		s.nowIndex = -1
 	}

@@ -3,6 +3,7 @@ package tool
 import (
 	"math"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -14,15 +15,29 @@ import (
 )
 
 var (
-	ports        []int
-	ServerStatus []map[string]interface{}
+	ports          []int
+	serverStatusMu sync.RWMutex
+	ServerStatus   []map[string]interface{}
 )
 
 func StartSystemInfo() {
 	if b, err := beego.AppConfig.Bool("system_info_display"); err == nil && b {
+		serverStatusMu.Lock()
 		ServerStatus = make([]map[string]interface{}, 0, 1500)
+		serverStatusMu.Unlock()
 		go getSeverStatus()
 	}
+}
+
+func GetServerStatusSnapshots() []map[string]interface{} {
+	serverStatusMu.RLock()
+	defer serverStatusMu.RUnlock()
+	if len(ServerStatus) == 0 {
+		return nil
+	}
+	cp := make([]map[string]interface{}, len(ServerStatus))
+	copy(cp, ServerStatus)
+	return cp
 }
 
 func InitAllowPort() {
@@ -52,7 +67,10 @@ func TestServerPort(p int, m string) (b bool) {
 
 func getSeverStatus() {
 	for {
-		if len(ServerStatus) < 10 {
+		serverStatusMu.RLock()
+		nStatus := len(ServerStatus)
+		serverStatusMu.RUnlock()
+		if nStatus < 10 {
 			time.Sleep(time.Second)
 		} else {
 			time.Sleep(time.Minute)
@@ -63,15 +81,22 @@ func getSeverStatus() {
 			cpuAll += v
 		}
 		m := make(map[string]interface{})
-		loads, _ := load.Avg()
-		m["load1"] = loads.Load1
-		m["load5"] = loads.Load5
-		m["load15"] = loads.Load15
-		m["cpu"] = math.Round(cpuAll / float64(len(cpuPercet)))
-		swap, _ := mem.SwapMemory()
-		m["swap_mem"] = math.Round(swap.UsedPercent)
-		vir, _ := mem.VirtualMemory()
-		m["virtual_mem"] = math.Round(vir.UsedPercent)
+		if loads, err := load.Avg(); err == nil && loads != nil {
+			m["load1"] = loads.Load1
+			m["load5"] = loads.Load5
+			m["load15"] = loads.Load15
+		}
+		if len(cpuPercet) > 0 {
+			m["cpu"] = math.Round(cpuAll / float64(len(cpuPercet)))
+		} else {
+			m["cpu"] = float64(0)
+		}
+		if swap, err := mem.SwapMemory(); err == nil && swap != nil {
+			m["swap_mem"] = math.Round(swap.UsedPercent)
+		}
+		if vir, err := mem.VirtualMemory(); err == nil && vir != nil {
+			m["virtual_mem"] = math.Round(vir.UsedPercent)
+		}
 		conn, _ := net.ProtoCounters(nil)
 		io1, _ := net.IOCounters(false)
 		time.Sleep(time.Millisecond * 500)
@@ -86,9 +111,11 @@ func getSeverStatus() {
 		for _, v := range conn {
 			m[v.Protocol] = v.Stats["CurrEstab"]
 		}
+		serverStatusMu.Lock()
 		if len(ServerStatus) >= 1440 {
 			ServerStatus = ServerStatus[1:]
 		}
 		ServerStatus = append(ServerStatus, m)
+		serverStatusMu.Unlock()
 	}
 }

@@ -36,5 +36,8 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/npc
           rm -f nps npc npc.exe
 
+      - name: Run go vet
+        run: make vet
+
       - name: Run tests
         run: go test -race -timeout=2m ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...

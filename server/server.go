@@ -1,7 +1,6 @@
 package server
 
 import (
-	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"errors"
 	"math"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 	"github.com/astaxie/beego"
@@ -24,69 +24,61 @@ import (
 )
 
 var (
-	Bridge  *bridge.Bridge
-	RunList sync.Map //map[int]interface{}
+	Bridge          *bridge.Bridge
+	RunList         sync.Map // map[int]interface{}
+	flowSessionOnce sync.Once
 )
 
-func init() {
-	RunList = sync.Map{}
-}
-
-//init task from db
+// InitFromCsv initializes tasks from database files.
 func InitFromCsv() {
-	//Add a public password
 	if vkey := beego.AppConfig.String("public_vkey"); vkey != "" {
 		c := file.NewClient(vkey, true, true)
-		file.GetDb().NewClient(c)
+		_ = file.GetDb().NewClient(c)
 		RunList.Store(c.Id, nil)
-		//RunList[c.Id] = nil
 	}
-	//Initialize services in server-side files
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		if value.(*file.Tunnel).Status {
-			AddTask(value.(*file.Tunnel))
+			_ = AddTask(value.(*file.Tunnel))
 		}
 		return true
 	})
 }
 
-//get bridge command
+// DealBridgeTask processes events from the bridge channels.
 func DealBridgeTask() {
 	for {
 		select {
 		case t := <-Bridge.OpenTask:
-			AddTask(t)
+			_ = AddTask(t)
 		case t := <-Bridge.CloseTask:
-			StopServer(t.Id)
+			_ = StopServer(t.Id)
 		case id := <-Bridge.CloseClient:
 			DelTunnelAndHostByClientId(id, true)
 			if v, ok := file.GetDb().JsonDb.Clients.Load(id); ok {
 				if v.(*file.Client).NoStore {
-					file.GetDb().DelClient(id)
+					_ = file.GetDb().DelClient(id)
 				}
 			}
-		case tunnel := <-Bridge.OpenTask:
-			StartTask(tunnel.Id)
 		case s := <-Bridge.SecretChan:
 			logs.Trace("New secret connection, addr", s.Conn.Conn.RemoteAddr())
 			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil {
 				if t.Status {
 					go proxy.NewBaseServer(Bridge, t).DealClient(s.Conn, t.Client, t.Target.TargetStr, nil, common.CONN_TCP, nil, t.Flow, t.Target.LocalProxy)
 				} else {
-					s.Conn.Close()
+					_ = s.Conn.Close()
 					logs.Trace("This key %s cannot be processed,status is close", s.Password)
 				}
 			} else {
 				logs.Trace("This key %s cannot be processed", s.Password)
-				s.Conn.Close()
+				_ = s.Conn.Close()
 			}
 		}
 	}
 }
 
-//start a new server
+// StartNewServer starts bridge, p2p listeners, and main proxy mode.
 func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeDisconnect int) {
-	Bridge = bridge.NewTunnel(bridgePort, bridgeType, common.GetBoolByStr(beego.AppConfig.String("ip_limit")), RunList, bridgeDisconnect)
+	Bridge = bridge.NewTunnel(bridgePort, bridgeType, common.GetBoolByStr(beego.AppConfig.String("ip_limit")), &RunList, bridgeDisconnect)
 	go func() {
 		if err := Bridge.StartTunnel(); err != nil {
 			logs.Error("start server bridge error", err)
@@ -105,7 +97,6 @@ func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeD
 			logs.Error(err)
 		}
 		RunList.Store(cnf.Id, svr)
-		//RunList[cnf.Id] = svr
 	} else {
 		logs.Error("Incorrect startup mode %s", cnf.Mode)
 	}
@@ -114,15 +105,12 @@ func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeD
 func dealClientFlow() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			dealClientData()
-		}
+	for range ticker.C {
+		dealClientData()
 	}
 }
 
-//new a server by mode name
+// NewMode constructs a proxy Service by mode name.
 func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 	var service proxy.Service
 	switch c.Mode {
@@ -143,7 +131,7 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 			Mode:   "httpHostServer",
 			Status: true,
 		}
-		AddTask(t)
+		_ = AddTask(t)
 		service = proxy.NewWebServer(Bridge)
 	case "httpHostServer":
 		httpPort, _ := beego.AppConfig.Int("http_proxy_port")
@@ -156,9 +144,8 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 	return service
 }
 
-//stop server
+// StopServer stops a running task server by ID.
 func StopServer(id int) error {
-	//if v, ok := RunList[id]; ok {
 	if v, ok := RunList.Load(id); ok {
 		if svr, ok := v.(proxy.Service); ok {
 			if err := svr.Close(); err != nil {
@@ -172,20 +159,18 @@ func StopServer(id int) error {
 			return err
 		} else {
 			t.Status = false
-			file.GetDb().UpdateTask(t)
+			_ = file.GetDb().UpdateTask(t)
 		}
-		//delete(RunList, id)
 		RunList.Delete(id)
 		return nil
 	}
 	return errors.New("task is not running")
 }
 
-//add task
+// AddTask starts a tunnel task and ensures periodic flow persistence runs at most once.
 func AddTask(t *file.Tunnel) error {
 	if t.Mode == "secret" || t.Mode == "p2p" {
 		logs.Info("secret task %s start ", t.Remark)
-		//RunList[t.Id] = nil
 		RunList.Store(t.Id, nil)
 		return nil
 	}
@@ -194,16 +179,20 @@ func AddTask(t *file.Tunnel) error {
 		return errors.New("the port open error")
 	}
 	if minute, err := beego.AppConfig.Int("flow_store_interval"); err == nil && minute > 0 {
-		go flowSession(time.Minute * time.Duration(minute))
+		flowSessionOnce.Do(func() {
+			go flowSession(time.Minute * time.Duration(minute))
+		})
 	}
 	if svr := NewMode(Bridge, t); svr != nil {
 		logs.Info("tunnel task %s start mode：%s port %d", t.Remark, t.Mode, t.Port)
-		//RunList[t.Id] = svr
 		RunList.Store(t.Id, svr)
 		go func() {
 			if err := svr.Start(); err != nil {
-				logs.Error("clientId %d taskId %d start error %s", t.Client.Id, t.Id, err)
-				//delete(RunList, t.Id)
+				if t.Client != nil {
+					logs.Error("clientId %d taskId %d start error %s", t.Client.Id, t.Id, err)
+				} else {
+					logs.Error("taskId %d start error %s", t.Id, err)
+				}
 				RunList.Delete(t.Id)
 				return
 			}
@@ -214,21 +203,20 @@ func AddTask(t *file.Tunnel) error {
 	return nil
 }
 
-//start task
+// StartTask starts a saved task by ID.
 func StartTask(id int) error {
 	if t, err := file.GetDb().GetTask(id); err != nil {
 		return err
 	} else {
-		AddTask(t)
+		_ = AddTask(t)
 		t.Status = true
-		file.GetDb().UpdateTask(t)
+		_ = file.GetDb().UpdateTask(t)
 	}
 	return nil
 }
 
-//delete task
+// DelTask stops and removes a task by ID.
 func DelTask(id int) error {
-	//if _, ok := RunList[id]; ok {
 	if _, ok := RunList.Load(id); ok {
 		if err := StopServer(id); err != nil {
 			return err
@@ -237,14 +225,17 @@ func DelTask(id int) error {
 	return file.GetDb().DelTask(id)
 }
 
-//get task list by page num
+// GetTunnel returns a paginated list of tunnels matching the filter criteria.
 func GetTunnel(start, length int, typeVal string, clientId int, search string) ([]*file.Tunnel, int) {
 	list := make([]*file.Tunnel, 0)
 	var cnt int
-	keys := file.GetMapKeys(file.GetDb().JsonDb.Tasks, false, "", "")
+	keys := file.GetMapKeys(&file.GetDb().JsonDb.Tasks, false, "", "")
 	for _, key := range keys {
 		if value, ok := file.GetDb().JsonDb.Tasks.Load(key); ok {
 			v := value.(*file.Tunnel)
+			if v.Client == nil {
+				continue
+			}
 			if (typeVal != "" && v.Mode != typeVal || (clientId != 0 && v.Client.Id != clientId)) || (typeVal == "" && clientId != v.Client.Id) {
 				continue
 			}
@@ -252,14 +243,15 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string) (
 				continue
 			}
 			cnt++
-			if _, ok := Bridge.Client.Load(v.Client.Id); ok {
-				v.Client.IsConnect = true
-			} else {
-				v.Client.IsConnect = false
+			if Bridge != nil {
+				if _, ok := Bridge.Client.Load(v.Client.Id); ok {
+					v.Client.IsConnect = true
+				} else {
+					v.Client.IsConnect = false
+				}
 			}
 			if start--; start < 0 {
 				if length--; length >= 0 {
-					//if _, ok := RunList[v.Id]; ok {
 					if _, ok := RunList.Load(v.Id); ok {
 						v.RunStatus = true
 					} else {
@@ -273,7 +265,7 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string) (
 	return list, cnt
 }
 
-//get client list
+// GetClientList returns a paginated list of clients and refreshes flow aggregates.
 func GetClientList(start, length int, search, sort, order string, clientId int) (list []*file.Client, cnt int) {
 	list, cnt = file.GetDb().GetClientList(start, length, search, sort, order, clientId)
 	dealClientData()
@@ -283,36 +275,41 @@ func GetClientList(start, length int, search, sort, order string, clientId int) 
 func dealClientData() {
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*file.Client)
-		if vv, ok := Bridge.Client.Load(v.Id); ok {
-			v.IsConnect = true
-			v.Version = vv.(*bridge.Client).Version
-		} else {
-			v.IsConnect = false
+		if Bridge != nil {
+			if vv, ok := Bridge.Client.Load(v.Id); ok {
+				v.IsConnect = true
+				v.Version = vv.(*bridge.Client).Version
+			} else {
+				v.IsConnect = false
+			}
 		}
-		v.Flow.InletFlow = 0
-		v.Flow.ExportFlow = 0
+		var totalIn, totalOut int64
 		file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 			h := value.(*file.Host)
-			if h.Client.Id == v.Id {
-				v.Flow.InletFlow += h.Flow.InletFlow
-				v.Flow.ExportFlow += h.Flow.ExportFlow
+			if h.Client != nil && h.Client.Id == v.Id && h.Flow != nil {
+				in, out := h.Flow.Snapshot()
+				totalIn += in
+				totalOut += out
 			}
 			return true
 		})
 		file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 			t := value.(*file.Tunnel)
-			if t.Client.Id == v.Id {
-				v.Flow.InletFlow += t.Flow.InletFlow
-				v.Flow.ExportFlow += t.Flow.ExportFlow
+			if t.Client != nil && t.Client.Id == v.Id && t.Flow != nil {
+				in, out := t.Flow.Snapshot()
+				totalIn += in
+				totalOut += out
 			}
 			return true
 		})
+		if v.Flow != nil {
+			v.Flow.Set(totalIn, totalOut)
+		}
 		return true
 	})
-	return
 }
 
-//delete all host and tasks by client id
+// DelTunnelAndHostByClientId removes all tunnels and hosts belonging to a client.
 func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 	var ids []int
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
@@ -320,13 +317,13 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 		if justDelNoStore && !v.NoStore {
 			return true
 		}
-		if v.Client.Id == clientId {
+		if v.Client != nil && v.Client.Id == clientId {
 			ids = append(ids, v.Id)
 		}
 		return true
 	})
 	for _, id := range ids {
-		DelTask(id)
+		_ = DelTask(id)
 	}
 	ids = ids[:0]
 	file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
@@ -334,27 +331,29 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 		if justDelNoStore && !v.NoStore {
 			return true
 		}
-		if v.Client.Id == clientId {
+		if v.Client != nil && v.Client.Id == clientId {
 			ids = append(ids, v.Id)
 		}
 		return true
 	})
 	for _, id := range ids {
-		file.GetDb().DelHost(id)
+		_ = file.GetDb().DelHost(id)
 	}
 }
 
-//close the client
+// DelClientConnect closes the active bridge connection for a client.
 func DelClientConnect(clientId int) {
-	Bridge.DelClient(clientId)
+	if Bridge != nil {
+		Bridge.DelClient(clientId)
+	}
 }
 
 func GetDashboardData() map[string]interface{} {
 	data := make(map[string]interface{})
 	data["version"] = version.VERSION
-	data["hostCount"] = common.GeSynctMapLen(file.GetDb().JsonDb.Hosts)
-	data["clientCount"] = common.GeSynctMapLen(file.GetDb().JsonDb.Clients)
-	if beego.AppConfig.String("public_vkey") != "" { //remove public vkey
+	data["hostCount"] = common.GeSynctMapLen(&file.GetDb().JsonDb.Hosts)
+	data["clientCount"] = common.GeSynctMapLen(&file.GetDb().JsonDb.Clients)
+	if beego.AppConfig.String("public_vkey") != "" {
 		data["clientCount"] = data["clientCount"].(int) - 1
 	}
 	dealClientData()
@@ -363,10 +362,13 @@ func GetDashboardData() map[string]interface{} {
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*file.Client)
 		if v.IsConnect {
-			c += 1
+			c++
 		}
-		in += v.Flow.InletFlow
-		out += v.Flow.ExportFlow
+		if v.Flow != nil {
+			cin, cout := v.Flow.Snapshot()
+			in += cin
+			out += cout
+		}
 		return true
 	})
 	data["clientOnlineCount"] = c
@@ -376,17 +378,17 @@ func GetDashboardData() map[string]interface{} {
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		switch value.(*file.Tunnel).Mode {
 		case "tcp":
-			tcp += 1
+			tcp++
 		case "socks5":
-			socks5 += 1
+			socks5++
 		case "httpProxy":
-			http += 1
+			http++
 		case "udp":
-			udp += 1
+			udp++
 		case "p2p":
-			p2p += 1
+			p2p++
 		case "secret":
-			secret += 1
+			secret++
 		}
 		return true
 	})
@@ -417,13 +419,22 @@ func GetDashboardData() map[string]interface{} {
 	for _, v := range cpuPercet {
 		cpuAll += v
 	}
-	loads, _ := load.Avg()
-	data["load"] = loads.String()
-	data["cpu"] = math.Round(cpuAll / float64(len(cpuPercet)))
-	swap, _ := mem.SwapMemory()
-	data["swap_mem"] = math.Round(swap.UsedPercent)
-	vir, _ := mem.VirtualMemory()
-	data["virtual_mem"] = math.Round(vir.UsedPercent)
+	if loads, err := load.Avg(); err == nil && loads != nil {
+		data["load"] = loads.String()
+	} else {
+		data["load"] = ""
+	}
+	if len(cpuPercet) > 0 {
+		data["cpu"] = math.Round(cpuAll / float64(len(cpuPercet)))
+	} else {
+		data["cpu"] = float64(0)
+	}
+	if swap, err := mem.SwapMemory(); err == nil && swap != nil {
+		data["swap_mem"] = math.Round(swap.UsedPercent)
+	}
+	if vir, err := mem.VirtualMemory(); err == nil && vir != nil {
+		data["virtual_mem"] = math.Round(vir.UsedPercent)
+	}
 	conn, _ := net.ProtoCounters(nil)
 	io1, _ := net.IOCounters(false)
 	time.Sleep(time.Millisecond * 500)
@@ -435,12 +446,11 @@ func GetDashboardData() map[string]interface{} {
 	for _, v := range conn {
 		data[v.Protocol] = v.Stats["CurrEstab"]
 	}
-	//chart
-	var fg int
-	if len(tool.ServerStatus) >= 10 {
-		fg = len(tool.ServerStatus) / 10
+	snapshots := tool.GetServerStatusSnapshots()
+	if len(snapshots) >= 10 {
+		fg := len(snapshots) / 10
 		for i := 0; i <= 9; i++ {
-			data["sys"+strconv.Itoa(i+1)] = tool.ServerStatus[i*fg]
+			data["sys"+strconv.Itoa(i+1)] = snapshots[i*fg]
 		}
 	}
 	return data
@@ -449,12 +459,9 @@ func GetDashboardData() map[string]interface{} {
 func flowSession(m time.Duration) {
 	ticker := time.NewTicker(m)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			file.GetDb().JsonDb.StoreHostToJsonFile()
-			file.GetDb().JsonDb.StoreTasksToJsonFile()
-			file.GetDb().JsonDb.StoreClientsToJsonFile()
-		}
+	for range ticker.C {
+		file.GetDb().JsonDb.StoreHostToJsonFile()
+		file.GetDb().JsonDb.StoreTasksToJsonFile()
+		file.GetDb().JsonDb.StoreClientsToJsonFile()
 	}
 }

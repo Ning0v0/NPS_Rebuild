@@ -2,14 +2,12 @@ package common
 
 import (
 	"bytes"
-	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
-	"io/ioutil"
 	"net"
 	"net/http"
 	"os"
@@ -17,8 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 )
 
 //Get the corresponding IP address through domain name
@@ -130,7 +130,7 @@ func ReadAllFromFile(filePath string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return ioutil.ReadAll(f)
+	return io.ReadAll(f)
 }
 
 // FileExists reports whether the named file or directory exists.
@@ -145,7 +145,7 @@ func FileExists(name string) bool {
 
 //Judge whether the TCP port can open normally
 func TestTcpPort(port int) bool {
-	l, err := net.ListenTCP("tcp", &net.TCPAddr{net.ParseIP("0.0.0.0"), port, ""})
+	l, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: port})
 	defer func() {
 		if l != nil {
 			l.Close()
@@ -159,7 +159,7 @@ func TestTcpPort(port int) bool {
 
 //Judge whether the UDP port can open normally
 func TestUdpPort(port int) bool {
-	l, err := net.ListenUDP("udp", &net.UDPAddr{net.ParseIP("0.0.0.0"), port, ""})
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: port})
 	defer func() {
 		if l != nil {
 			l.Close()
@@ -242,7 +242,7 @@ func IsPort(p string) bool {
 	if err != nil {
 		return false
 	}
-	if pi > 65536 || pi < 1 {
+	if pi > 65535 || pi < 1 {
 		return false
 	}
 	return true
@@ -387,7 +387,7 @@ func BytesToNum(b []byte) int {
 }
 
 //get the length of the sync map
-func GeSynctMapLen(m sync.Map) int {
+func GeSynctMapLen(m *sync.Map) int {
 	var c int
 	m.Range(func(key, value interface{}) bool {
 		c++
@@ -405,19 +405,28 @@ func GetExtFromPath(path string) string {
 	return string(re.Find([]byte(s[0])))
 }
 
-var externalIp string
+var (
+	externalIpMu sync.Mutex
+	externalIp   string
+)
 
 func GetExternalIp() string {
+	externalIpMu.Lock()
+	defer externalIpMu.Unlock()
 	if externalIp != "" {
 		return externalIp
 	}
-	resp, err := http.Get("http://myexternalip.com/raw")
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get("http://myexternalip.com/raw")
 	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
-	content, _ := ioutil.ReadAll(resp.Body)
-	externalIp = string(content)
+	content, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return ""
+	}
+	externalIp = strings.TrimSpace(string(content))
 	return externalIp
 }
 

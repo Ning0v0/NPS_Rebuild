@@ -1,6 +1,7 @@
 package rate
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -9,7 +10,8 @@ type Rate struct {
 	bucketSize        int64
 	bucketSurplusSize int64
 	bucketAddSize     int64
-	stopChan          chan bool
+	stopChan          chan struct{}
+	stopOnce          sync.Once
 	NowRate           int64
 }
 
@@ -18,7 +20,7 @@ func NewRate(addSize int64) *Rate {
 		bucketSize:        addSize * 2,
 		bucketSurplusSize: 0,
 		bucketAddSize:     addSize,
-		stopChan:          make(chan bool),
+		stopChan:          make(chan struct{}),
 	}
 }
 
@@ -27,35 +29,42 @@ func (s *Rate) Start() {
 }
 
 func (s *Rate) add(size int64) {
-	if res := s.bucketSize - s.bucketSurplusSize; res < s.bucketAddSize {
-		atomic.AddInt64(&s.bucketSurplusSize, res)
+	surplus := atomic.LoadInt64(&s.bucketSurplusSize)
+	if res := s.bucketSize - surplus; res < s.bucketAddSize {
+		if res > 0 {
+			atomic.AddInt64(&s.bucketSurplusSize, res)
+		}
 		return
 	}
 	atomic.AddInt64(&s.bucketSurplusSize, size)
 }
 
-//回桶
+// 回桶
 func (s *Rate) ReturnBucket(size int64) {
 	s.add(size)
 }
 
-//停止
+// 停止
 func (s *Rate) Stop() {
-	s.stopChan <- true
+	s.stopOnce.Do(func() {
+		close(s.stopChan)
+	})
 }
 
 func (s *Rate) Get(size int64) {
-	if s.bucketSurplusSize >= size {
+	if atomic.LoadInt64(&s.bucketSurplusSize) >= size {
 		atomic.AddInt64(&s.bucketSurplusSize, -size)
 		return
 	}
 	ticker := time.NewTicker(time.Millisecond * 100)
+	defer ticker.Stop()
 	for {
 		select {
+		case <-s.stopChan:
+			return
 		case <-ticker.C:
-			if s.bucketSurplusSize >= size {
+			if atomic.LoadInt64(&s.bucketSurplusSize) >= size {
 				atomic.AddInt64(&s.bucketSurplusSize, -size)
-				ticker.Stop()
 				return
 			}
 		}
@@ -64,17 +73,18 @@ func (s *Rate) Get(size int64) {
 
 func (s *Rate) session() {
 	ticker := time.NewTicker(time.Second * 1)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			if rs := s.bucketAddSize - s.bucketSurplusSize; rs > 0 {
-				s.NowRate = rs
+			surplus := atomic.LoadInt64(&s.bucketSurplusSize)
+			if rs := s.bucketAddSize - surplus; rs > 0 {
+				atomic.StoreInt64(&s.NowRate, rs)
 			} else {
-				s.NowRate = s.bucketSize - s.bucketSurplusSize
+				atomic.StoreInt64(&s.NowRate, s.bucketSize-surplus)
 			}
 			s.add(s.bucketAddSize)
 		case <-s.stopChan:
-			ticker.Stop()
 			return
 		}
 	}

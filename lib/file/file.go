@@ -41,7 +41,7 @@ func (s *JsonDb) LoadTaskFromJsonFile() {
 	loadSyncMapFromFile(s.TaskFilePath, func(v string) {
 		var err error
 		post := new(Tunnel)
-		if json.Unmarshal([]byte(v), &post) != nil {
+		if json.Unmarshal([]byte(v), &post) != nil || post.Client == nil {
 			return
 		}
 		if post.Client, err = s.GetClient(post.Client.Id); err != nil {
@@ -78,7 +78,7 @@ func (s *JsonDb) LoadHostFromJsonFile() {
 	loadSyncMapFromFile(s.HostFilePath, func(v string) {
 		var err error
 		post := new(Host)
-		if json.Unmarshal([]byte(v), &post) != nil {
+		if json.Unmarshal([]byte(v), &post) != nil || post.Client == nil {
 			return
 		}
 		if post.Client, err = s.GetClient(post.Client.Id); err != nil {
@@ -104,7 +104,7 @@ var hostLock sync.Mutex
 
 func (s *JsonDb) StoreHostToJsonFile() {
 	hostLock.Lock()
-	storeSyncMapToFile(s.Hosts, s.HostFilePath)
+	storeSyncMapToFile(&s.Hosts, s.HostFilePath)
 	hostLock.Unlock()
 }
 
@@ -112,7 +112,7 @@ var taskLock sync.Mutex
 
 func (s *JsonDb) StoreTasksToJsonFile() {
 	taskLock.Lock()
-	storeSyncMapToFile(s.Tasks, s.TaskFilePath)
+	storeSyncMapToFile(&s.Tasks, s.TaskFilePath)
 	taskLock.Unlock()
 }
 
@@ -120,7 +120,7 @@ var clientLock sync.Mutex
 
 func (s *JsonDb) StoreClientsToJsonFile() {
 	clientLock.Lock()
-	storeSyncMapToFile(s.Clients, s.ClientFilePath)
+	storeSyncMapToFile(&s.Clients, s.ClientFilePath)
 	clientLock.Unlock()
 }
 
@@ -150,30 +150,29 @@ func loadSyncMapFromFile(filePath string, f func(value string)) {
 	}
 }
 
-func storeSyncMapToFile(m sync.Map, filePath string) {
-	file, err := os.Create(filePath + ".tmp")
-	// first create a temporary file to store
+func storeSyncMapToFile(m *sync.Map, filePath string) {
+	tmpPath := filePath + ".tmp"
+	f, err := os.Create(tmpPath)
 	if err != nil {
-		panic(err)
+		logs.Error("create temp file %s error: %v", tmpPath, err)
+		return
 	}
+	var writeErr error
 	m.Range(func(key, value interface{}) bool {
 		var b []byte
 		var err error
-		switch value.(type) {
+		switch obj := value.(type) {
 		case *Tunnel:
-			obj := value.(*Tunnel)
 			if obj.NoStore {
 				return true
 			}
 			b, err = json.Marshal(obj)
 		case *Host:
-			obj := value.(*Host)
 			if obj.NoStore {
 				return true
 			}
 			b, err = json.Marshal(obj)
 		case *Client:
-			obj := value.(*Client)
 			if obj.NoStore {
 				return true
 			}
@@ -184,22 +183,24 @@ func storeSyncMapToFile(m sync.Map, filePath string) {
 		if err != nil {
 			return true
 		}
-		_, err = file.Write(b)
-		if err != nil {
-			panic(err)
+		if _, err = f.Write(b); err != nil {
+			writeErr = err
+			return false
 		}
-		_, err = file.Write([]byte("\n" + common.CONN_DATA_SEQ))
-		if err != nil {
-			panic(err)
+		if _, err = f.Write([]byte("\n" + common.CONN_DATA_SEQ)); err != nil {
+			writeErr = err
+			return false
 		}
 		return true
 	})
-	_ = file.Sync()
-	_ = file.Close()
-	// must close file first, then rename it
-	err = os.Rename(filePath+".tmp", filePath)
-	if err != nil {
+	_ = f.Sync()
+	_ = f.Close()
+	if writeErr != nil {
+		logs.Error("write to file %s error: %v", tmpPath, writeErr)
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err = os.Rename(tmpPath, filePath); err != nil {
 		logs.Error(err, "store to file err, data will lost")
 	}
-	// replace the file, maybe provides atomic operation
 }

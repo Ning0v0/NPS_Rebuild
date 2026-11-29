@@ -1,13 +1,18 @@
 package common
 
 import (
-	"github.com/astaxie/beego/logs"
+	"sync"
 	"time"
+
+	"github.com/astaxie/beego/logs"
 )
 
 const MaxMsgLen = 5000
 
-var logMsgs string
+var (
+	logMsgsMu sync.Mutex
+	logMsgs   string
+)
 
 func init() {
 	logs.Register("store", func() logs.Logger {
@@ -16,6 +21,8 @@ func init() {
 }
 
 func GetLogMsg() string {
+	logMsgsMu.Lock()
+	defer logMsgsMu.Unlock()
 	return logMsgs
 }
 
@@ -28,21 +35,15 @@ func (lg *StoreMsg) Init(config string) error {
 
 func (lg *StoreMsg) WriteMsg(when time.Time, msg string, level int) error {
 	m := when.Format("2006-01-02 15:04:05") + " " + msg + "\r\n"
-	if len(logMsgs) > MaxMsgLen {
-		start := MaxMsgLen - len(m)
-		if start <= 0 {
-			start = MaxMsgLen
-		}
-		logMsgs = logMsgs[start:]
-	}
+	logMsgsMu.Lock()
+	defer logMsgsMu.Unlock()
 	logMsgs += m
+	if len(logMsgs) > MaxMsgLen {
+		logMsgs = logMsgs[len(logMsgs)-MaxMsgLen:]
+	}
 	return nil
 }
 
-func (lg *StoreMsg) Destroy() {
-	return
-}
+func (lg *StoreMsg) Destroy() {}
 
-func (lg *StoreMsg) Flush() {
-	return
-}
+func (lg *StoreMsg) Flush() {}

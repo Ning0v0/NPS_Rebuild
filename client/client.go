@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/astaxie/beego/logs"
@@ -47,17 +48,23 @@ func NewRPClient(svraddr string, vKey string, bridgeConnType string, proxyUrl st
 	}
 }
 
-var NowStatus int
-var CloseClient bool
+var (
+	nowStatus   atomic.Int32
+	closeClient atomic.Bool
+)
+
+func GetNowStatus() int {
+	return int(nowStatus.Load())
+}
 
 //start
 func (s *TRPClient) Start() {
-	CloseClient = false
+	closeClient.Store(false)
 retry:
-	if CloseClient {
+	if closeClient.Load() {
 		return
 	}
-	NowStatus = 0
+	nowStatus.Store(0)
 	c, err := NewConn(s.bridgeConnType, s.vKey, s.svrAddr, common.WORK_MAIN, s.proxyUrl)
 	if err != nil {
 		logs.Error("The connection server failed and will be reconnected in five seconds, error", err.Error())
@@ -79,7 +86,7 @@ retry:
 	if s.cnf != nil && len(s.cnf.Healths) > 0 {
 		go heathCheck(s.cnf.Healths, s.signal)
 	}
-	NowStatus = 1
+	nowStatus.Store(1)
 	//msg connection, eg udp
 	s.handleMain()
 }
@@ -235,16 +242,17 @@ func (s *TRPClient) handleUdp(serverConn net.Conn) {
 			n, raddr, err := local.ReadFrom(b)
 			if err != nil {
 				logs.Error("read data from remote server error", err.Error())
+				return
 			}
 			buf := bytes.Buffer{}
 			dgram := common.NewUDPDatagram(common.NewUDPHeader(0, 0, common.ToSocksAddr(raddr)), b[:n])
 			dgram.Write(&buf)
-			b, err := conn.GetLenBytes(buf.Bytes())
+			pkt, err := conn.GetLenBytes(buf.Bytes())
 			if err != nil {
 				logs.Warn("get len bytes error", err.Error())
 				continue
 			}
-			if _, err := serverConn.Write(b); err != nil {
+			if _, err := serverConn.Write(pkt); err != nil {
 				logs.Error("write data to remote  error", err.Error())
 				return
 			}
@@ -297,8 +305,8 @@ func (s *TRPClient) Close() {
 }
 
 func (s *TRPClient) closing() {
-	CloseClient = true
-	NowStatus = 0
+	closeClient.Store(true)
+	nowStatus.Store(0)
 	if s.tunnel != nil {
 		_ = s.tunnel.Close()
 	}
