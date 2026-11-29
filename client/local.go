@@ -9,12 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/config"
-	"ehang.io/nps/lib/conn"
-	"ehang.io/nps/lib/crypt"
-	"ehang.io/nps/lib/file"
-	"ehang.io/nps/server/proxy"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/config"
+	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	"github.com/astaxie/beego/logs"
 	"github.com/xtaci/kcp-go"
 )

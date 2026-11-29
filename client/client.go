@@ -13,10 +13,10 @@ import (
 	"github.com/astaxie/beego/logs"
 	"github.com/xtaci/kcp-go"
 
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/config"
-	"ehang.io/nps/lib/conn"
-	"ehang.io/nps/lib/crypt"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/config"
+	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 )
 
 type TRPClient struct {

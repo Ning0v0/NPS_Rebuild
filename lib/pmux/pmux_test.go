@@ -1,40 +1,41 @@
 package pmux
 
 import (
+	"net"
 	"testing"
 	"time"
-
-	"github.com/astaxie/beego/logs"
 )
 
 func TestPortMux_Close(t *testing.T) {
-	logs.Reset()
-	logs.EnableFuncCallDepth(true)
-	logs.SetLogFuncCallDepth(3)
+	// Pick an unused ephemeral port first
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to allocate ephemeral port: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
 
-	pMux := NewPortMux(8888, "Ds")
+	pMux := NewPortMux(port, "localhost")
+	defer pMux.Close()
+
+	httpListener := pMux.GetHttpListener()
+	done := make(chan error, 1)
 	go func() {
-		if pMux.Start() != nil {
-			logs.Warn("Error")
+		_, err := httpListener.Accept()
+		done <- err
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := pMux.Close(); err != nil {
+		t.Fatalf("unexpected close error: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected error from Accept after Close, got nil")
 		}
-	}()
-	time.Sleep(time.Second * 3)
-	go func() {
-		l := pMux.GetHttpListener()
-		conn, err := l.Accept()
-		logs.Warn(conn, err)
-	}()
-	go func() {
-		l := pMux.GetHttpListener()
-		conn, err := l.Accept()
-		logs.Warn(conn, err)
-	}()
-	go func() {
-		l := pMux.GetHttpListener()
-		conn, err := l.Accept()
-		logs.Warn(conn, err)
-	}()
-	l := pMux.GetHttpListener()
-	conn, err := l.Accept()
-	logs.Warn(conn, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Accept did not unblock after PortMux.Close")
+	}
 }

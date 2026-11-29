@@ -7,12 +7,12 @@ import (
 	"bytes"
 	"io"
 	"net"
-	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"ehang.io/nps/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/astaxie/beego/logs"
 	"github.com/pkg/errors"
 )
@@ -27,13 +27,15 @@ const (
 	HTTP_OPTIONS    = 798084
 	HTTP_TRACE      = 848265
 	CLIENT          = 848384
-	ACCEPT_TIME_OUT = 10
+	ACCEPT_TIME_OUT = 10 * time.Second
 )
 
 type PortMux struct {
 	net.Listener
 	port        int
 	isClose     bool
+	mu          sync.Mutex
+	doneCh      chan struct{}
 	managerHost string
 	clientConn  chan *PortConn
 	httpConn    chan *PortConn
@@ -45,12 +47,13 @@ func NewPortMux(port int, managerHost string) *PortMux {
 	pMux := &PortMux{
 		managerHost: managerHost,
 		port:        port,
+		doneCh:      make(chan struct{}),
 		clientConn:  make(chan *PortConn),
 		httpConn:    make(chan *PortConn),
 		httpsConn:   make(chan *PortConn),
 		managerConn: make(chan *PortConn),
 	}
-	pMux.Start()
+	_ = pMux.Start()
 	return pMux
 }
 
@@ -63,15 +66,15 @@ func (pMux *PortMux) Start() error {
 	pMux.Listener, err = net.ListenTCP("tcp", tcpAddr)
 	if err != nil {
 		logs.Error(err)
-		os.Exit(0)
+		return err
 	}
 	go func() {
 		for {
 			conn, err := pMux.Listener.Accept()
 			if err != nil {
 				logs.Warn(err)
-				//close
-				pMux.Close()
+				_ = pMux.Close()
+				return
 			}
 			go pMux.process(conn)
 		}
@@ -127,40 +130,50 @@ func (pMux *PortMux) process(conn net.Conn) {
 		readMore = true
 		ch = pMux.httpsConn
 	}
+	if ch == nil {
+		_ = conn.Close()
+		return
+	}
 	if len(rs) == 0 {
 		rs = buf
 	}
 	timer := time.NewTimer(ACCEPT_TIME_OUT)
+	defer timer.Stop()
 	select {
+	case <-pMux.doneCh:
+		_ = conn.Close()
 	case <-timer.C:
+		_ = conn.Close()
 	case ch <- newPortConn(conn, rs, readMore):
 	}
 }
 
 func (pMux *PortMux) Close() error {
+	pMux.mu.Lock()
+	defer pMux.mu.Unlock()
 	if pMux.isClose {
 		return errors.New("the port pmux has closed")
 	}
 	pMux.isClose = true
-	close(pMux.clientConn)
-	close(pMux.httpsConn)
-	close(pMux.httpConn)
-	close(pMux.managerConn)
-	return pMux.Listener.Close()
+	close(pMux.doneCh)
+	if pMux.Listener != nil {
+		return pMux.Listener.Close()
+	}
+	return nil
 }
 
 func (pMux *PortMux) GetClientListener() net.Listener {
-	return NewPortListener(pMux.clientConn, pMux.Listener.Addr())
+	return NewPortListener(pMux.clientConn, pMux.doneCh, pMux.Listener.Addr())
 }
 
 func (pMux *PortMux) GetHttpListener() net.Listener {
-	return NewPortListener(pMux.httpConn, pMux.Listener.Addr())
+	return NewPortListener(pMux.httpConn, pMux.doneCh, pMux.Listener.Addr())
 }
 
 func (pMux *PortMux) GetHttpsListener() net.Listener {
-	return NewPortListener(pMux.httpsConn, pMux.Listener.Addr())
+	return NewPortListener(pMux.httpsConn, pMux.doneCh, pMux.Listener.Addr())
 }
 
 func (pMux *PortMux) GetManagerListener() net.Listener {
-	return NewPortListener(pMux.managerConn, pMux.Listener.Addr())
+	return NewPortListener(pMux.managerConn, pMux.doneCh, pMux.Listener.Addr())
 }

@@ -2,9 +2,9 @@ package main
 
 import (
 	"C"
-	"ehang.io/nps/client"
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/version"
+	"github.com/Ning0v0/NPS_Rebuild/client"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/astaxie/beego/logs"
 )
 

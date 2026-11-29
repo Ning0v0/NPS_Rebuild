@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"ehang.io/nps/lib/conn"
-	"ehang.io/nps/lib/file"
-	"ehang.io/nps/lib/sheap"
+	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/sheap"
 	"github.com/astaxie/beego/logs"
 	"github.com/pkg/errors"
 )

@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"sync"
 
-	"ehang.io/nps/bridge"
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/conn"
-	"ehang.io/nps/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/bridge"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/astaxie/beego/logs"
 )
 

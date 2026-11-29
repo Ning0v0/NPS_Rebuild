@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"time"
 
-	"ehang.io/nps/lib/crypt"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/astaxie/beego"
 )
 

@@ -5,7 +5,7 @@ import (
 	"os"
 	"strconv"
 
-	"ehang.io/nps/lib/pmux"
+	"github.com/Ning0v0/NPS_Rebuild/lib/pmux"
 	"github.com/astaxie/beego"
 	"github.com/astaxie/beego/logs"
 )

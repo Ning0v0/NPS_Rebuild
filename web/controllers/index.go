@@ -1,9 +1,9 @@
 package controllers
 
 import (
-	"ehang.io/nps/lib/file"
-	"ehang.io/nps/server"
-	"ehang.io/nps/server/tool"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/server"
+	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 
 	"github.com/astaxie/beego"
 )

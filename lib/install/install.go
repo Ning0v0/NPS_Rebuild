@@ -1,19 +1,20 @@
 package install
 
 import (
-	"ehang.io/nps/lib/common"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/c4milo/unpackit"
 	"io"
-	"io/ioutil"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/c4milo/unpackit"
 )
 
 // Keep it in sync with the template from service_sysv_linux.go file
@@ -153,26 +154,39 @@ type release struct {
 }
 
 func downloadLatest(bin string) string {
-	// get version
-	data, err := http.Get("https://api.github.com/repos/ehang-io/nps/releases/latest")
+	apiClient := &http.Client{Timeout: 30 * time.Second}
+	respAPI, err := apiClient.Get("https://api.github.com/repos/Ning0v0/NPS_Rebuild/releases/latest")
 	if err != nil {
 		log.Fatal(err.Error())
 	}
-	b, err := ioutil.ReadAll(data.Body)
+	defer respAPI.Body.Close()
+	if respAPI.StatusCode != http.StatusOK {
+		log.Fatalf("unexpected GitHub API status: %s", respAPI.Status)
+	}
+	b, err := io.ReadAll(respAPI.Body)
 	if err != nil {
 		log.Fatal(err)
 	}
 	rl := new(release)
-	json.Unmarshal(b, &rl)
+	if err := json.Unmarshal(b, rl); err != nil {
+		log.Fatal(err)
+	}
 	version := rl.TagName
+	if version == "" {
+		log.Fatal("latest release tag is empty")
+	}
 	fmt.Println("the latest version is", version)
 	filename := runtime.GOOS + "_" + runtime.GOARCH + "_" + bin + ".tar.gz"
-	// download latest package
-	downloadUrl := fmt.Sprintf("https://ehang.io/nps/releases/download/%s/%s", version, filename)
+	downloadUrl := fmt.Sprintf("https://github.com/Ning0v0/NPS_Rebuild/releases/download/%s/%s", version, filename)
 	fmt.Println("download package from ", downloadUrl)
-	resp, err := http.Get(downloadUrl)
+	dlClient := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := dlClient.Get(downloadUrl)
 	if err != nil {
 		log.Fatal(err.Error())
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Fatalf("unexpected download status: %s", resp.Status)
 	}
 	destPath, err := unpackit.Unpack(resp.Body, "")
 	if err != nil {

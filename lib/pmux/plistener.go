@@ -3,39 +3,44 @@ package pmux
 import (
 	"errors"
 	"net"
+	"sync/atomic"
 )
 
 type PortListener struct {
 	net.Listener
 	connCh  chan *PortConn
+	doneCh  <-chan struct{}
 	addr    net.Addr
-	isClose bool
+	isClose atomic.Bool
 }
 
-func NewPortListener(connCh chan *PortConn, addr net.Addr) *PortListener {
+func NewPortListener(connCh chan *PortConn, doneCh <-chan struct{}, addr net.Addr) *PortListener {
 	return &PortListener{
 		connCh: connCh,
+		doneCh: doneCh,
 		addr:   addr,
 	}
 }
 
 func (pListener *PortListener) Accept() (net.Conn, error) {
-	if pListener.isClose {
+	if pListener.isClose.Load() {
 		return nil, errors.New("the listener has closed")
 	}
-	conn := <-pListener.connCh
-	if conn != nil {
+	select {
+	case <-pListener.doneCh:
+		return nil, errors.New("the listener has closed")
+	case conn, ok := <-pListener.connCh:
+		if !ok || conn == nil {
+			return nil, errors.New("the listener has closed")
+		}
 		return conn, nil
 	}
-	return nil, errors.New("the listener has closed")
 }
 
 func (pListener *PortListener) Close() error {
-	//close
-	if pListener.isClose {
+	if !pListener.isClose.CompareAndSwap(false, true) {
 		return errors.New("the listener has closed")
 	}
-	pListener.isClose = true
 	return nil
 }
 

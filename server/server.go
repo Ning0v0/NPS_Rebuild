@@ -1,7 +1,7 @@
 package server
 
 import (
-	"ehang.io/nps/lib/version"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"errors"
 	"math"
 	"os"
@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"ehang.io/nps/bridge"
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/file"
-	"ehang.io/nps/server/proxy"
-	"ehang.io/nps/server/tool"
+	"github.com/Ning0v0/NPS_Rebuild/bridge"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
+	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 	"github.com/astaxie/beego"
 	"github.com/astaxie/beego/logs"
 	"github.com/shirou/gopsutil/v3/cpu"

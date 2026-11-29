@@ -1,12 +1,12 @@
 package main
 
 import (
-	"ehang.io/nps/client"
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/config"
-	"ehang.io/nps/lib/file"
-	"ehang.io/nps/lib/install"
-	"ehang.io/nps/lib/version"
+	"github.com/Ning0v0/NPS_Rebuild/client"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/config"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/install"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"flag"
 	"fmt"
 	"github.com/astaxie/beego/logs"

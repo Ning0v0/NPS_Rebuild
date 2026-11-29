@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"ehang.io/nps/lib/rate"
+	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
 	"github.com/pkg/errors"
 )
 

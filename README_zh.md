@@ -1,17 +1,18 @@
 
-# nps
-![](https://img.shields.io/github/stars/ehang-io/nps.svg)   ![](https://img.shields.io/github/forks/ehang-io/nps.svg)
-[![Gitter](https://badges.gitter.im/cnlh-nps/community.svg)](https://gitter.im/cnlh-nps/community?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge)
-![Release](https://github.com/ehang-io/nps/workflows/Release/badge.svg)
-![GitHub All Releases](https://img.shields.io/github/downloads/ehang-io/nps/total)
+# NPS Rebuild
+![](https://img.shields.io/github/stars/Ning0v0/NPS_Rebuild.svg)   ![](https://img.shields.io/github/forks/Ning0v0/NPS_Rebuild.svg)
+![CI](https://github.com/Ning0v0/NPS_Rebuild/workflows/CI/badge.svg)
+![Release](https://github.com/Ning0v0/NPS_Rebuild/workflows/Release/badge.svg)
 
-[README](https://github.com/ehang-io/nps/blob/master/README.md)|[中文文档](https://github.com/ehang-io/nps/blob/master/README_zh.md)
+> 本專案 Fork 自已停止維護的 [`ehang-io/nps`](https://github.com/ehang-io/nps)，持續進行 Go 工具鏈現代化、安全漏洞修補、並發穩定性強化與依賴維護。
+
+[README](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README.md)|[中文文档](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README_zh.md)
 
 nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务器。目前支持**tcp、udp流量转发**，可支持任何**tcp、udp**上层协议（访问内网网站、本地支付接口调试、ssh访问、远程桌面，内网dns解析等等……），此外还**支持内网http代理、内网socks5代理**、**p2p等**，并带有功能强大的web管理端。
 
 
 ## 背景
-![image](https://github.com/ehang-io/nps/blob/master/image/web.png?raw=true)
+![image](https://github.com/Ning0v0/NPS_Rebuild/blob/master/image/web.png?raw=true)
 
 1. 做微信公众号开发、小程序开发等----> 域名代理模式
 
@@ -37,7 +38,7 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 ## 快速开始
 
 ### 安装
-> [releases](https://github.com/ehang-io/nps/releases)
+> [releases](https://github.com/Ning0v0/NPS_Rebuild/releases)
 
 下载对应的系统版本即可，服务端和客户端是单独的
 

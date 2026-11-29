@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"ehang.io/nps/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 )
 
 func InitDaemon(f string, runPath string, pidPath string) {

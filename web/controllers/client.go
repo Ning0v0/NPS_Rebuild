@@ -1,10 +1,10 @@
 package controllers
 
 import (
-	"ehang.io/nps/lib/common"
-	"ehang.io/nps/lib/file"
-	"ehang.io/nps/lib/rate"
-	"ehang.io/nps/server"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
+	"github.com/Ning0v0/NPS_Rebuild/server"
 	"github.com/astaxie/beego"
 )
 

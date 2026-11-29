@@ -1,16 +1,17 @@
 
-# NPS
-![](https://img.shields.io/github/stars/ehang-io/nps.svg)   ![](https://img.shields.io/github/forks/ehang-io/nps.svg)
-[![Gitter](https://badges.gitter.im/cnlh-nps/community.svg)](https://gitter.im/cnlh-nps/community?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge)
-![Release](https://github.com/ehang-io/nps/workflows/Release/badge.svg)
-![GitHub All Releases](https://img.shields.io/github/downloads/ehang-io/nps/total)
+# NPS Rebuild
+![](https://img.shields.io/github/stars/Ning0v0/NPS_Rebuild.svg)   ![](https://img.shields.io/github/forks/Ning0v0/NPS_Rebuild.svg)
+![CI](https://github.com/Ning0v0/NPS_Rebuild/workflows/CI/badge.svg)
+![Release](https://github.com/Ning0v0/NPS_Rebuild/workflows/Release/badge.svg)
 
-[README](https://github.com/ehang-io/nps/blob/master/README.md)|[中文文档](https://github.com/ehang-io/nps/blob/master/README_zh.md)
+> Maintained fork of the archived/unmaintained [`ehang-io/nps`](https://github.com/ehang-io/nps) project, modernized for current Go toolchains with security hardening, concurrency fixes, and updated dependencies.
+
+[README](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README.md)|[中文文档](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README_zh.md)
 
 NPS is a lightweight, high-performance, powerful **intranet penetration** proxy server, with a powerful web management terminal.
 
 
-![image](https://github.com/ehang-io/nps/blob/master/image/web.png?raw=true)
+![image](https://github.com/Ning0v0/NPS_Rebuild/blob/master/image/web.png?raw=true)
 
 ## Feature
 
@@ -30,7 +31,7 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 
 ### Installation
 
-> [releases](https://github.com/ehang-io/nps/releases)
+> [releases](https://github.com/Ning0v0/NPS_Rebuild/releases)
 
 Download the corresponding system version, the server and client are separate.
 

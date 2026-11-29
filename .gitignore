@@ -1,3 +1,14 @@
 .idea
+.DS_Store
+bin/
 nps
 npc
+nps.exe
+npc.exe
+coverage.txt
+*.tar.gz
+*.apk
+*.spk
+*.dll
+*.so
+*.h

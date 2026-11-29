@@ -1,7 +1,7 @@
 package routers
 
 import (
-	"ehang.io/nps/web/controllers"
+	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	"github.com/astaxie/beego"
 )
 

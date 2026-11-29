@@ -1,75 +1,68 @@
-SOURCE_FILES?=./...
-TEST_PATTERN?=.
-TEST_OPTIONS?=
+SOURCE_FILES ?= ./...
+TEST_PATTERN ?= .
+TEST_OPTIONS ?=
 
-export PATH := ./bin:$(PATH)
+export PATH := $(CURDIR)/bin:$(PATH)
 export GO111MODULE := on
-export GOPROXY := https://gocenter.io
+export GOPROXY ?= https://proxy.golang.org,direct
 
-# Build a beta version of goreleaser
+.PHONY: build build-all setup test cover fmt vet lint go-mod-tidy ci todo clean
+
+# Build nps and npc binaries for current platform
 build:
-	go build cmd/nps/nps.go
-	go build cmd/npc/npc.go
-.PHONY: build
+	go build -o nps ./cmd/nps
+	go build -o npc ./cmd/npc
 
-# Install all the build and lint dependencies
+# Build with stripped symbols
+build-release:
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o nps ./cmd/nps
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o npc ./cmd/npc
+
+# Install development/lint tools and download Go module dependencies
 setup:
-	curl -sfL https://install.goreleaser.com/github.com/golangci/golangci-lint.sh | sh
-	curl -L https://git.io/misspell | sh
 	go mod download
-.PHONY: setup
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
-# Run all the tests
+# Run all tests with race detector
 test:
-	go test $(TEST_OPTIONS) -failfast -race -coverpkg=./... -covermode=atomic -coverprofile=coverage.txt $(SOURCE_FILES) -run $(TEST_PATTERN) -timeout=2m
-.PHONY: test
+	go test $(TEST_OPTIONS) -race -coverpkg=./... -covermode=atomic -coverprofile=coverage.txt $(SOURCE_FILES) -run $(TEST_PATTERN) -timeout=2m
 
-# Run all the tests and opens the coverage report
+# Run tests and open coverage report
 cover: test
 	go tool cover -html=coverage.txt
-.PHONY: cover
 
-# gofmt and goimports all go files
+# Format all Go files
 fmt:
-	find . -name '*.go' -not -wholename './vendor/*' | while read -r file; do gofmt -w -s "$$file"; goimports -w "$$file"; done
-.PHONY: fmt
+	gofmt -w -s .
 
-# Run all the linters
+# Run go vet
+vet:
+	go vet ./bridge/... ./client/... ./cmd/npc/... ./cmd/npc-sdk/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+
+# Run golangci-lint if installed
 lint:
-	# TODO: fix tests and lll issues
-	./bin/golangci-lint run --tests=false --enable-all --disable=lll ./...
-	./bin/misspell -error **/*
-.PHONY: lint
+	golangci-lint run ./...
 
-# Clean go.mod
+# Verify go.mod and go.sum are tidy
 go-mod-tidy:
-	@go mod tidy -v
-	@git diff HEAD
-	@git diff-index --quiet HEAD
-.PHONY: go-mod-tidy
+	go mod tidy
+	git diff --exit-code go.mod go.sum
 
-# Run all the tests and code checks
-ci: build test lint go-mod-tidy
-.PHONY: ci
+# Run full CI checks locally
+ci: build vet test
 
-# Generate the static documentation
-static:
-	@hugo --enableGitInfo --source www
-.PHONY: static
-
-# Show to-do items per file.
+# Show to-do items per file
 todo:
 	@grep \
+		--exclude-dir=.git \
 		--exclude-dir=vendor \
 		--exclude-dir=node_modules \
 		--exclude=Makefile \
 		--text \
 		--color \
-		-nRo -E ' TODO:.*|SkipNow' .
-.PHONY: todo
+		-nRo -E ' TODO:.*|SkipNow' . || true
 
 clean:
-	rm npc nps
-.PHONY: clean
+	rm -f npc nps npc.exe nps.exe coverage.txt
 
 .DEFAULT_GOAL := build

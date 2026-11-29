@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"ehang.io/nps/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/astaxie/beego/logs"
 )
 
