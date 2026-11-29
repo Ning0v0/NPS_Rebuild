@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 )
 
 func TestJsonDbLoadMissingAndRoundTrip(t *testing.T) {
@@ -132,5 +134,46 @@ func TestHostWildcardValidationAndMatching(t *testing.T) {
 	}
 	if MatchHost("*.example.com", "example.com") || MatchHost("*.example.com", "evil-example.com") || MatchHost("*.example.com", "example.com.attacker.org") {
 		t.Fatal("wildcard must not match apex, prefix-spoofed, or suffix-spoofed hosts")
+	}
+}
+
+func TestGetTaskByMd5PasswordBlocksEmptyAndNonSecretAndHostCaseOverlap(t *testing.T) {
+	db := InitDbForTest(t.TempDir())
+	c := &Client{Id: 1, VerifyKey: "vkey-db-test-001", Status: true, Cnf: &Config{}, Flow: &Flow{}}
+	if err := db.NewClient(c); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Rate.Stop()
+
+	// Regular TCP tunnel with empty Password
+	tcpTask := &Tunnel{Id: 1, Mode: "tcp", Port: 20001, Status: true, Client: c, Target: &Target{TargetStr: "127.0.0.1:22"}}
+	if err := db.NewTask(tcpTask); err != nil {
+		t.Fatalf("NewTask tcp: %v", err)
+	}
+	// Attack: md5("") must NEVER match the regular TCP tunnel!
+	if matched := db.GetTaskByMd5Password(crypt.Md5("")); matched != nil {
+		t.Fatalf("CRITICAL: GetTaskByMd5Password(md5(\"\")) matched non-secret tunnel %+v", matched)
+	}
+	// Secret tunnel with empty password must be rejected
+	if err := db.NewTask(&Tunnel{Id: 2, Mode: "secret", Password: "", Client: c}); err == nil {
+		t.Fatal("expected empty-password secret tunnel to be rejected")
+	}
+	// Valid secret tunnel matches its own md5(password)
+	if err := db.NewTask(&Tunnel{Id: 3, Mode: "secret", Password: "strong-secret-key", Status: true, Client: c, Target: &Target{}}); err != nil {
+		t.Fatalf("NewTask secret: %v", err)
+	}
+	if got := db.GetTaskByMd5Password(crypt.Md5("strong-secret-key")); got == nil || got.Id != 3 {
+		t.Fatalf("expected secret tunnel 3, got %+v", got)
+	}
+
+	// Host case-insensitive and reverse-scheme ("all" over "http") collision checks
+	if err := db.NewHost(&Host{Id: 1, Host: "app.example.com", Location: "/", Scheme: "http", Client: c, Target: &Target{}}); err != nil {
+		t.Fatalf("NewHost 1: %v", err)
+	}
+	if !db.IsHostExist(&Host{Id: 2, Host: "App.Example.COM", Location: "/", Scheme: "http"}) {
+		t.Fatal("expected case-insensitive host collision to be detected")
+	}
+	if !db.IsHostExist(&Host{Id: 3, Host: "app.example.com", Location: "/", Scheme: "all"}) {
+		t.Fatal("expected scheme='all' over existing 'http' collision to be detected")
 	}
 }

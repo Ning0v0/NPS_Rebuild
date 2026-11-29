@@ -90,10 +90,13 @@ func (s *DbUtils) GetClientList(start, length int, search, sort, order string, c
 }
 
 func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error) {
+	if vKey == "" {
+		return 0, errors.New("not found")
+	}
 	var exist bool
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if common.Getverifyval(v.VerifyKey) == vKey && v.Status {
+		if v.Status && v.VerifyKey != "" && crypt.ConstantTimeEqual(common.Getverifyval(v.VerifyKey), vKey) {
 			v.Lock()
 			v.Addr = common.GetIpByAddr(addr)
 			v.Unlock()
@@ -110,16 +113,21 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 }
 
 func (s *DbUtils) NewTask(t *Tunnel) (err error) {
-	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		v := value.(*Tunnel)
-		if (v.Mode == "secret" || v.Mode == "p2p") && v.Password == t.Password {
-			err = errors.New(fmt.Sprintf("secret mode keys %s must be unique", t.Password))
-			return false
+	if t.Mode == "secret" || t.Mode == "p2p" {
+		if strings.TrimSpace(t.Password) == "" {
+			return errors.New("secret/p2p mode requires a non-empty password")
 		}
-		return true
-	})
-	if err != nil {
-		return
+		s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
+			v := value.(*Tunnel)
+			if (v.Mode == "secret" || v.Mode == "p2p") && v.Password == t.Password {
+				err = fmt.Errorf("secret mode keys %s must be unique", t.Password)
+				return false
+			}
+			return true
+		})
+		if err != nil {
+			return
+		}
 	}
 	t.Flow = new(Flow)
 	s.JsonDb.Tasks.Store(t.Id, t)
@@ -139,11 +147,16 @@ func (s *DbUtils) DelTask(id int) error {
 	return nil
 }
 
-//md5 password
+// GetTaskByMd5Password looks up an active secret or p2p tunnel by MD5(password).
+// Never matches non-secret/p2p tunnels or empty passwords.
 func (s *DbUtils) GetTaskByMd5Password(p string) (t *Tunnel) {
+	if p == "" {
+		return nil
+	}
 	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		if crypt.Md5(value.(*Tunnel).Password) == p {
-			t = value.(*Tunnel)
+		v := value.(*Tunnel)
+		if (v.Mode == "secret" || v.Mode == "p2p") && v.Password != "" && crypt.ConstantTimeEqual(crypt.Md5(v.Password), p) {
+			t = v
 			return false
 		}
 		return true
@@ -168,9 +181,18 @@ func (s *DbUtils) DelHost(id int) error {
 
 func (s *DbUtils) IsHostExist(h *Host) bool {
 	var exist bool
+	targetLoc := h.Location
+	if targetLoc == "" {
+		targetLoc = "/"
+	}
 	s.JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		if v.Id != h.Id && v.Host == h.Host && h.Location == v.Location && (v.Scheme == "all" || v.Scheme == h.Scheme) {
+		existingLoc := v.Location
+		if existingLoc == "" {
+			existingLoc = "/"
+		}
+		schemeConflict := strings.EqualFold(v.Scheme, "all") || strings.EqualFold(h.Scheme, "all") || strings.EqualFold(v.Scheme, h.Scheme)
+		if v.Id != h.Id && strings.EqualFold(v.Host, h.Host) && targetLoc == existingLoc && schemeConflict {
 			exist = true
 			return false
 		}
@@ -347,10 +369,13 @@ func (s *DbUtils) GetClient(id int) (c *Client, err error) {
 }
 
 func (s *DbUtils) GetClientIdByVkey(vkey string) (id int, err error) {
+	if vkey == "" {
+		return 0, errors.New("未找到客户端")
+	}
 	var exist bool
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if crypt.Md5(v.VerifyKey) == vkey {
+		if v.VerifyKey != "" && crypt.ConstantTimeEqual(crypt.Md5(v.VerifyKey), vkey) {
 			exist = true
 			id = v.Id
 			return false

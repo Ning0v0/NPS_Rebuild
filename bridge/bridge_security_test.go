@@ -176,3 +176,51 @@ func TestBridgeAuthRateLimit(t *testing.T) {
 		t.Fatal("expected IP to be unblocked after clearBridgeAuthFail")
 	}
 }
+
+func TestConfigModeRejectsInternalModesAndPublicWildcards(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+	pubClient := &file.Client{
+		Id:              1,
+		VerifyKey:       "pubvkey-mode-001",
+		Status:          true,
+		NoStore:         true,
+		NoDisplay:       true,
+		ConfigConnAllow: true,
+		Cnf:             &file.Config{},
+		Flow:            &file.Flow{},
+	}
+	if err := file.GetDb().NewClient(pubClient); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer pubClient.Rate.Stop()
+
+	// 1. Reject Mode="webServer" via NEW_TASK
+	s1, c1 := net.Pipe()
+	done1 := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(s1), false, pubClient)
+		close(done1)
+	}()
+	cc1 := conn.NewConn(c1)
+	_, _ = cc1.SendInfo(&file.Tunnel{Mode: "webServer", Ports: "21234", Target: &file.Target{TargetStr: "127.0.0.1:80"}}, common.NEW_TASK)
+	if cc1.GetAddStatus() {
+		t.Fatal("expected NEW_TASK with internal mode 'webServer' to be rejected")
+	}
+	_ = c1.Close()
+	<-done1
+
+	// 2. Reject wildcard host from public_vkey (isPub=true) client
+	s2, c2 := net.Pipe()
+	done2 := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(s2), true, pubClient)
+		close(done2)
+	}()
+	cc2 := conn.NewConn(c2)
+	_, _ = cc2.SendInfo(&file.Host{Host: "*.victim.example.com", Scheme: "all", Target: &file.Target{TargetStr: "127.0.0.1:80"}}, common.NEW_HOST)
+	if cc2.GetAddStatus() {
+		t.Fatal("expected wildcard NEW_HOST from public_vkey client to be rejected")
+	}
+	_ = c2.Close()
+	<-done2
+}

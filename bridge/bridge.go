@@ -545,6 +545,16 @@ func (s *Bridge) ping() {
 
 const maxConfigSessionItems = 100
 
+var allowedConfigTunnelModes = map[string]bool{
+	"tcp":       true,
+	"udp":       true,
+	"socks5":    true,
+	"httpProxy": true,
+	"secret":    true,
+	"p2p":       true,
+	"file":      true,
+}
+
 // get config and add task from client config
 func (s *Bridge) getConfig(c *conn.Conn, isPub bool, client *file.Client) {
 	var fail bool
@@ -554,6 +564,7 @@ func (s *Bridge) getConfig(c *conn.Conn, isPub bool, client *file.Client) {
 	adminUser := beego.AppConfig.DefaultString("web_username", "")
 loop:
 	for {
+		c.SetReadDeadlineBySecond(30)
 		flag, err := c.ReadFlag()
 		if err != nil {
 			break
@@ -644,13 +655,22 @@ loop:
 			if h.Location == "" {
 				h.Location = "/"
 			}
+			if !file.IsValidHostPattern(h.Host) || (isPub && strings.Contains(h.Host, "*")) {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
 			if !client.HasHost(h) {
 				if file.GetDb().IsHostExist(h) {
 					fail = true
 					_ = c.WriteAddFail()
 					break loop
 				}
-				_ = file.GetDb().NewHost(h)
+				if err := file.GetDb().NewHost(h); err != nil {
+					fail = true
+					_ = c.WriteAddFail()
+					break loop
+				}
 				addedItems++
 				_ = c.WriteAddOk()
 			} else {
@@ -664,6 +684,16 @@ loop:
 			}
 			t, err := c.GetTaskInfo()
 			if err != nil {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
+			if !allowedConfigTunnelModes[t.Mode] {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
+			if (t.Mode == "secret" || t.Mode == "p2p") && strings.TrimSpace(t.Password) == "" {
 				fail = true
 				_ = c.WriteAddFail()
 				break loop
