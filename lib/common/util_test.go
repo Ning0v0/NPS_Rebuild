@@ -65,3 +65,41 @@ func TestStoreMsgConcurrent(t *testing.T) {
 		t.Fatalf("logMsgs exceeded MaxMsgLen: %d", len(GetLogMsg()))
 	}
 }
+
+func TestIPv6AndModernDomainAndHeaderParsing(t *testing.T) {
+	if got := GetIpByAddr("[2001:db8::1]:8080"); got != "2001:db8::1" {
+		t.Fatalf("GetIpByAddr IPv6 = %q", got)
+	}
+	if got := GetPortByAddr("[::1]:9090"); got != 9090 {
+		t.Fatalf("GetPortByAddr IPv6 = %d", got)
+	}
+	if got := FormatAddress("8080"); got != "127.0.0.1:8080" {
+		t.Fatalf("FormatAddress port = %q", got)
+	}
+	if got := FormatAddress("[::1]:8080"); got != "[::1]:8080" {
+		t.Fatalf("FormatAddress IPv6 = %q", got)
+	}
+	if !DomainCheck("api.service.network") || !DomainCheck("example.digital") {
+		t.Fatal("expected modern TLDs to pass DomainCheck")
+	}
+	if DomainCheck("127.0.0.1") || DomainCheck("::1") {
+		t.Fatal("expected IPs to fail DomainCheck")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+	ChangeHostAndHeader(req, "backend.internal", "Origin: https://app.example.com:8443\nX-Custom: a:b:c", "[2001:db8::9]:54321", true)
+	if req.Host != "backend.internal" {
+		t.Fatalf("Host = %q", req.Host)
+	}
+	if req.Header.Get("Origin") != "https://app.example.com:8443" {
+		t.Fatalf("Origin header with colons truncated: %q", req.Header.Get("Origin"))
+	}
+	if req.Header.Get("X-Real-IP") != "2001:db8::9" {
+		t.Fatalf("X-Real-IP IPv6 = %q", req.Header.Get("X-Real-IP"))
+	}
+
+	parsed, err := ParseStr("url=https://example.com/?a=1&b=2")
+	if err != nil || parsed != "url=https://example.com/?a=1&b=2" {
+		t.Fatalf("ParseStr corrupted ampersand: %q (err=%v)", parsed, err)
+	}
+}

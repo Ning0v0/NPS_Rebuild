@@ -278,7 +278,7 @@ func dealClientData() {
 		if Bridge != nil {
 			if vv, ok := Bridge.Client.Load(v.Id); ok {
 				v.IsConnect = true
-				v.Version = vv.(*bridge.Client).Version
+				v.Version = vv.(*bridge.Client).GetVersion()
 			} else {
 				v.IsConnect = false
 			}

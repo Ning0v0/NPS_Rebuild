@@ -1,0 +1,111 @@
+package nps_mux
+
+import (
+	"bytes"
+	"io"
+	"net"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMuxStreamEchoAndConcurrentClose(t *testing.T) {
+	c1, c2 := net.Pipe()
+	serverMux := NewMux(c1, "tcp", 60)
+	clientMux := NewMux(c2, "tcp", 60)
+
+	// Accept streams on serverMux and echo bytes back
+	go func() {
+		for {
+			s, err := serverMux.Accept()
+			if err != nil {
+				return
+			}
+			go func(stream net.Conn) {
+				defer stream.Close()
+				_, _ = io.Copy(stream, stream)
+			}(s)
+		}
+	}()
+
+	payload := bytes.Repeat([]byte("nps-rebuild-mux-payload-0123456789"), 200)
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stream, err := clientMux.NewConn()
+			if err != nil {
+				t.Errorf("NewConn failed: %v", err)
+				return
+			}
+			defer stream.Close()
+
+			writeDone := make(chan error, 1)
+			go func() {
+				_, werr := stream.Write(payload)
+				writeDone <- werr
+			}()
+
+			got := make([]byte, len(payload))
+			if _, err := io.ReadFull(stream, got); err != nil {
+				t.Errorf("ReadFull failed: %v", err)
+				return
+			}
+			if err := <-writeDone; err != nil {
+				t.Errorf("Write failed: %v", err)
+				return
+			}
+			if !bytes.Equal(got, payload) {
+				t.Errorf("echo mismatch")
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Concurrent Close calls must be race-free and never panic
+	var closeWg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		closeWg.Add(2)
+		go func() {
+			defer closeWg.Done()
+			_ = clientMux.Close()
+		}()
+		go func() {
+			defer closeWg.Done()
+			_ = serverMux.Close()
+		}()
+	}
+	closeWg.Wait()
+
+	if !clientMux.IsClosed() || !serverMux.IsClosed() {
+		t.Fatal("expected both mux instances to report IsClosed()==true")
+	}
+
+	// NewConn after Close must return immediately instead of hanging 2 minutes
+	done := make(chan error, 1)
+	go func() {
+		_, err := clientMux.NewConn()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected error from NewConn on closed mux")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("NewConn hung on closed mux")
+	}
+}
+
+func TestLatencyCounter(t *testing.T) {
+	lc := newLatencyCounter()
+	v1 := lc.Latency(0.05)
+	if v1 <= 0 || v1 != 0.05 {
+		t.Fatalf("unexpected first latency: %v", v1)
+	}
+	v2 := lc.Latency(0.01)
+	if v2 <= 0 || v2 > 0.05 {
+		t.Fatalf("unexpected updated latency: %v", v2)
+	}
+}

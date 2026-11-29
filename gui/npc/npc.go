@@ -1,43 +1,45 @@
 package main
 
 import (
-	"github.com/Ning0v0/NPS_Rebuild/client"
-	"github.com/Ning0v0/NPS_Rebuild/lib/common"
-	"github.com/Ning0v0/NPS_Rebuild/lib/daemon"
-	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
+	"github.com/Ning0v0/NPS_Rebuild/client"
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/daemon"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/beego/beego/v2/core/logs"
-	"io"
-	"os"
-	"path"
-	"runtime"
-	"strings"
-	"time"
 )
 
 func main() {
 	daemon.InitDaemon("npc", common.GetRunPath(), common.GetTmpPath())
-	logs.SetLogger("store")
+	_ = logs.SetLogger("store")
 	application := app.New()
 	window := application.NewWindow("Npc " + version.VERSION)
 	window.SetContent(WidgetScreen())
 	window.Resize(fyne.NewSize(910, 350))
-
 	window.ShowAndRun()
-
 }
 
 var (
+	uiMu      sync.Mutex
 	start     bool
 	closing   bool
 	status    = "Start!"
 	connType  = "tcp"
-	cl        = new(client.TRPClient)
-	refreshCh = make(chan struct{})
+	cl        *client.TRPClient
+	stopCh    chan struct{}
+	refreshCh = make(chan string, 8)
 )
 
 func WidgetScreen() fyne.CanvasObject {
@@ -50,16 +52,25 @@ func makeMainTab() *fyne.Container {
 
 	vKey := widget.NewEntry()
 	vKey.SetPlaceHolder("Vkey")
-	radio := widget.NewRadioGroup([]string{"tcp", "kcp"}, func(s string) { connType = s })
+	radio := widget.NewRadioGroup([]string{"tcp", "kcp"}, func(s string) {
+		uiMu.Lock()
+		connType = s
+		uiMu.Unlock()
+	})
 	radio.Horizontal = true
 
 	button := widget.NewButton(status, func() {
-		onclick(serverPort.Text, vKey.Text, connType)
+		uiMu.Lock()
+		ct := connType
+		uiMu.Unlock()
+		onclick(serverPort.Text, vKey.Text, ct)
 	})
 	go func() {
-		for {
-			<-refreshCh
-			button.SetText(status)
+		for label := range refreshCh {
+			text := label
+			fyne.Do(func() {
+				button.SetText(text)
+			})
 		}
 	}()
 
@@ -69,10 +80,14 @@ func makeMainTab() *fyne.Container {
 	slo := container.NewScroll(lo)
 	slo.Resize(fyne.NewSize(910, 250))
 	go func() {
-		for {
-			time.Sleep(time.Second)
-			lo.SetText(common.GetLogMsg())
-			slo.Resize(fyne.NewSize(910, 250))
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			msg := common.GetLogMsg()
+			fyne.Do(func() {
+				lo.SetText(msg)
+				slo.Resize(fyne.NewSize(910, 250))
+			})
 		}
 	}()
 
@@ -80,7 +95,9 @@ func makeMainTab() *fyne.Container {
 	if sp != "" && vk != "" && ct != "" {
 		serverPort.SetText(sp)
 		vKey.SetText(vk)
+		uiMu.Lock()
 		connType = ct
+		uiMu.Unlock()
 		radio.SetSelected(ct)
 		onclick(sp, vk, ct)
 	}
@@ -95,42 +112,73 @@ func makeMainTab() *fyne.Container {
 	)
 }
 
+func sendStatus(label string) {
+	select {
+	case refreshCh <- label:
+	default:
+	}
+}
+
 func onclick(s, v, c string) {
+	uiMu.Lock()
 	start = !start
 	if start {
 		closing = false
 		status = "Stop!"
-		// init the npc
+		if stopCh != nil {
+			close(stopCh)
+		}
+		myStop := make(chan struct{})
+		stopCh = myStop
+		uiMu.Unlock()
+
 		fmt.Println("submit", s, v, c)
 		sp, vk, ct := loadConfig()
 		if sp != s || vk != v || ct != c {
 			saveConfig(s, v, c)
 		}
+		sendStatus("Stop!")
+
 		go func() {
 			for {
-				cl = client.NewRPClient(s, v, c, "", nil, 60)
-				status = "Stop!"
-				refreshCh <- struct{}{}
-				cl.Start()
+				newCli := client.NewRPClient(s, v, c, "", nil, 60)
+				uiMu.Lock()
+				cl = newCli
+				uiMu.Unlock()
+				sendStatus("Stop!")
+				newCli.Start()
 				logs.Warn("client closed, reconnecting in 5 seconds...")
-				if closing {
+
+				uiMu.Lock()
+				isClosing := closing
+				uiMu.Unlock()
+				if isClosing {
 					return
 				}
-				status = "Reconnecting..."
-				refreshCh <- struct{}{}
-				time.Sleep(time.Second * 5)
+				sendStatus("Reconnecting...")
+				select {
+				case <-myStop:
+					return
+				case <-time.After(5 * time.Second):
+				}
 			}
 		}()
 	} else {
-		// close the npc
 		status = "Start!"
 		closing = true
-		if cl != nil {
-			go cl.Close()
-			cl = nil
+		if stopCh != nil {
+			close(stopCh)
+			stopCh = nil
 		}
+		oldCli := cl
+		cl = nil
+		uiMu.Unlock()
+
+		if oldCli != nil {
+			go oldCli.Close()
+		}
+		sendStatus("Start!")
 	}
-	refreshCh <- struct{}{}
 }
 
 func getDir() (dir string, err error) {
@@ -139,6 +187,8 @@ func getDir() (dir string, err error) {
 		if err != nil {
 			return
 		}
+		dir = filepath.Join(dir, "nps")
+		_ = os.MkdirAll(dir, 0700)
 	} else {
 		dir = "/data/data/org.nps.client/files"
 	}
@@ -152,17 +202,9 @@ func saveConfig(host, vkey, connType string) {
 		logs.Warn("not found config dir")
 		return
 	}
-	_ = os.Remove(path.Join(ph, "npc.conf"))
-	f, err := os.OpenFile(path.Join(ph, "npc.conf"), os.O_CREATE|os.O_WRONLY, 0644)
-	defer f.Close()
-	if err != nil {
+	cfgPath := filepath.Join(ph, "npc.conf")
+	if err := os.WriteFile(cfgPath, []byte(data), 0600); err != nil {
 		logs.Error(err)
-		return
-	}
-	if _, err := f.Write([]byte(data)); err != nil {
-		_ = f.Close() // ignore error; Write error takes precedence
-		logs.Error(err)
-		return
 	}
 }
 
@@ -172,20 +214,19 @@ func loadConfig() (host, vkey, connType string) {
 		logs.Warn("not found config dir")
 		return
 	}
-	f, err := os.OpenFile(path.Join(ph, "npc.conf"), os.O_RDONLY, 0644)
-	defer f.Close()
+	f, err := os.Open(filepath.Join(ph, "npc.conf"))
 	if err != nil {
-		logs.Error(err)
 		return
 	}
+	defer f.Close()
 	data, err := io.ReadAll(f)
 	if err != nil {
 		logs.Error(err)
 		return
 	}
-	li := strings.Split(string(data), "\n")
-	host = li[0]
-	vkey = li[1]
-	connType = li[2]
-	return
+	li := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(li) < 3 {
+		return "", "", ""
+	}
+	return strings.TrimSpace(li[0]), strings.TrimSpace(li[1]), strings.TrimSpace(li[2])
 }

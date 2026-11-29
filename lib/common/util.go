@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"net"
 	"net/http"
@@ -15,37 +14,37 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 )
 
-//Get the corresponding IP address through domain name
+// GetHostByName resolves a hostname to an IPv4 address (falling back to IPv6 if no IPv4 exists).
 func GetHostByName(hostname string) string {
 	if !DomainCheck(hostname) {
 		return hostname
 	}
 	ips, _ := net.LookupIP(hostname)
-	if ips != nil {
+	if len(ips) > 0 {
 		for _, v := range ips {
 			if v.To4() != nil {
 				return v.String()
 			}
 		}
+		return ips[0].String()
 	}
 	return ""
 }
 
-//Check the legality of domain
+// DomainCheck validates a hostname/domain including modern TLDs and punycode.
 func DomainCheck(domain string) bool {
-	var match bool
-	IsLine := "^((http://)|(https://))?([a-zA-Z0-9]([a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,6}(/)"
-	NotLine := "^((http://)|(https://))?([a-zA-Z0-9]([a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,6}"
-	match, _ = regexp.MatchString(IsLine, domain)
-	if !match {
-		match, _ = regexp.MatchString(NotLine, domain)
+	if net.ParseIP(strings.Trim(domain, "[]")) != nil {
+		return false
 	}
+	const pattern = `^(https?://)?([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+([a-zA-Z]{2,63}|xn--[a-zA-Z0-9\-]{2,59})(/)?$`
+	match, _ := regexp.MatchString(pattern, domain)
 	return match
 }
 
@@ -99,27 +98,31 @@ func Getverifyval(vkey string) string {
 	return crypt.Md5(vkey)
 }
 
-//Change headers and host of request
+// ChangeHostAndHeader applies custom host/header overrides and optional forwarding headers (IPv4/IPv6 safe).
 func ChangeHostAndHeader(r *http.Request, host string, header string, addr string, addOrigin bool) {
 	if host != "" {
 		r.Host = host
 	}
 	if header != "" {
-		h := strings.Split(header, "\n")
-		for _, v := range h {
-			hd := strings.Split(v, ":")
+		for _, v := range strings.Split(header, "\n") {
+			hd := strings.SplitN(v, ":", 2)
 			if len(hd) == 2 {
-				r.Header.Set(hd[0], hd[1])
+				k := strings.TrimSpace(hd[0])
+				val := strings.TrimSpace(hd[1])
+				if k != "" {
+					r.Header.Set(k, val)
+				}
 			}
 		}
 	}
-	addr = strings.Split(addr, ":")[0]
-	if prior, ok := r.Header["X-Forwarded-For"]; ok {
-		addr = strings.Join(prior, ", ") + ", " + addr
-	}
-	if addOrigin {
-		r.Header.Set("X-Forwarded-For", addr)
-		r.Header.Set("X-Real-IP", addr)
+	clientIP := GetIpByAddr(addr)
+	if addOrigin && clientIP != "" {
+		xff := clientIP
+		if prior, ok := r.Header["X-Forwarded-For"]; ok && len(prior) > 0 {
+			xff = strings.Join(prior, ", ") + ", " + clientIP
+		}
+		r.Header.Set("X-Forwarded-For", xff)
+		r.Header.Set("X-Real-IP", clientIP)
 	}
 }
 
@@ -248,27 +251,33 @@ func IsPort(p string) bool {
 	return true
 }
 
-//if the s is just a port,return 127.0.0.1:s
+// FormatAddress prepends 127.0.0.1 if s is a bare port; preserves IPv4/IPv6 host:port values.
 func FormatAddress(s string) string {
+	s = strings.TrimSpace(s)
+	if _, _, err := net.SplitHostPort(s); err == nil {
+		return s
+	}
 	if strings.Contains(s, ":") {
 		return s
 	}
 	return "127.0.0.1:" + s
 }
 
-//get address from the complete address
+// GetIpByAddr extracts the host/IP component from IPv4 or IPv6 host:port strings safely.
 func GetIpByAddr(addr string) string {
-	arr := strings.Split(addr, ":")
-	return arr[0]
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return strings.Trim(addr, "[]")
 }
 
-//get port from the complete address
+// GetPortByAddr extracts the port number from IPv4 or IPv6 host:port strings safely.
 func GetPortByAddr(addr string) int {
-	arr := strings.Split(addr, ":")
-	if len(arr) < 2 {
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
 		return 0
 	}
-	p, err := strconv.Atoi(arr[1])
+	p, err := strconv.Atoi(portStr)
 	if err != nil {
 		return 0
 	}

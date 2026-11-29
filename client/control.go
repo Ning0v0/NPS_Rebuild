@@ -250,27 +250,33 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 }
 
 //http proxy connection
-func NewHttpProxyConn(url *url.URL, remoteAddr string) (net.Conn, error) {
+func NewHttpProxyConn(u *url.URL, remoteAddr string) (net.Conn, error) {
 	req, err := http.NewRequest("CONNECT", "http://"+remoteAddr, nil)
 	if err != nil {
 		return nil, err
 	}
-	password, _ := url.User.Password()
-	req.Header.Set("Authorization", "Basic "+basicAuth(strings.Trim(url.User.Username(), " "), password))
+	if u.User != nil {
+		password, _ := u.User.Password()
+		req.Header.Set("Proxy-Authorization", "Basic "+basicAuth(strings.Trim(u.User.Username(), " "), password))
+		req.Header.Set("Authorization", "Basic "+basicAuth(strings.Trim(u.User.Username(), " "), password))
+	}
 	// we make a http proxy request
-	proxyConn, err := net.Dial("tcp", url.Host)
+	proxyConn, err := net.DialTimeout("tcp", u.Host, 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	if err := req.Write(proxyConn); err != nil {
+		_ = proxyConn.Close()
 		return nil, err
 	}
 	res, err := http.ReadResponse(bufio.NewReader(proxyConn), req)
 	if err != nil {
+		_ = proxyConn.Close()
 		return nil, err
 	}
 	_ = res.Body.Close()
 	if res.StatusCode != 200 {
+		_ = proxyConn.Close()
 		return nil, errors.New("Proxy error " + res.Status)
 	}
 	return proxyConn, nil
@@ -350,8 +356,8 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr3 string) (string, error) {
 	logs.Trace(remoteAddr3, remoteAddr2, remoteAddr1)
 	defer localConn.Close()
-	isClose := false
-	defer func() { isClose = true }()
+	doneCh := make(chan struct{})
+	defer close(doneCh)
 	interval, err := getAddrInterval(remoteAddr1, remoteAddr2, remoteAddr3)
 	if err != nil {
 		return "", err
@@ -370,10 +376,9 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 		defer ticker.Stop()
 		for {
 			select {
+			case <-doneCh:
+				return
 			case <-ticker.C:
-				if isClose {
-					return
-				}
 				if _, err := localConn.WriteTo([]byte(common.WORK_P2P_CONNECT), remoteUdpAddr); err != nil {
 					return
 				}
@@ -384,9 +389,9 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 		ip := common.GetIpByAddr(remoteAddr2)
 		go func() {
 			ports := getRandomPortArr(common.GetPortByAddr(remoteAddr3), common.GetPortByAddr(remoteAddr3)+interval*50)
-			for i := 0; i <= 50; i++ {
+			for i := 0; i < len(ports) && i <= 50; i++ {
 				go func(port int) {
-					trueAddress := ip + ":" + strconv.Itoa(port)
+					trueAddress := net.JoinHostPort(ip, strconv.Itoa(port))
 					logs.Trace("try send test packet to target %s", trueAddress)
 					remoteUdpAddr, err := net.ResolveUDPAddr("udp", trueAddress)
 					if err != nil {
@@ -396,20 +401,22 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 					defer ticker.Stop()
 					for {
 						select {
+						case <-doneCh:
+							return
 						case <-ticker.C:
-							if isClose {
-								return
-							}
 							if _, err := localConn.WriteTo([]byte(common.WORK_P2P_CONNECT), remoteUdpAddr); err != nil {
 								return
 							}
 						}
 					}
 				}(ports[i])
-				time.Sleep(time.Millisecond * 10)
+				select {
+				case <-doneCh:
+					return
+				case <-time.After(time.Millisecond * 10):
+				}
 			}
 		}()
-
 	}
 
 	buf := make([]byte, 10)
@@ -461,39 +468,39 @@ func newUdpConnByAddr(addr string) (*net.UDPConn, error) {
 }
 
 func getNextAddr(addr string, n int) (string, error) {
-	arr := strings.Split(addr, ":")
-	if len(arr) != 2 {
-		return "", errors.New(fmt.Sprintf("the format of %s incorrect", addr))
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("the format of %s incorrect: %w", addr, err)
 	}
-	if p, err := strconv.Atoi(arr[1]); err != nil {
+	p, err := strconv.Atoi(portStr)
+	if err != nil {
 		return "", err
-	} else {
-		return arr[0] + ":" + strconv.Itoa(p+n), nil
 	}
+	return net.JoinHostPort(host, strconv.Itoa(p+n)), nil
 }
 
 func getAddrInterval(addr1, addr2, addr3 string) (int, error) {
-	arr1 := strings.Split(addr1, ":")
-	if len(arr1) != 2 {
-		return 0, errors.New(fmt.Sprintf("the format of %s incorrect", addr1))
+	_, port1, err := net.SplitHostPort(addr1)
+	if err != nil {
+		return 0, fmt.Errorf("the format of %s incorrect", addr1)
 	}
-	arr2 := strings.Split(addr2, ":")
-	if len(arr2) != 2 {
-		return 0, errors.New(fmt.Sprintf("the format of %s incorrect", addr2))
+	_, port2, err := net.SplitHostPort(addr2)
+	if err != nil {
+		return 0, fmt.Errorf("the format of %s incorrect", addr2)
 	}
-	arr3 := strings.Split(addr3, ":")
-	if len(arr3) != 2 {
-		return 0, errors.New(fmt.Sprintf("the format of %s incorrect", addr3))
+	_, port3, err := net.SplitHostPort(addr3)
+	if err != nil {
+		return 0, fmt.Errorf("the format of %s incorrect", addr3)
 	}
-	p1, err := strconv.Atoi(arr1[1])
+	p1, err := strconv.Atoi(port1)
 	if err != nil {
 		return 0, err
 	}
-	p2, err := strconv.Atoi(arr2[1])
+	p2, err := strconv.Atoi(port2)
 	if err != nil {
 		return 0, err
 	}
-	p3, err := strconv.Atoi(arr3[1])
+	p3, err := strconv.Atoi(port3)
 	if err != nil {
 		return 0, err
 	}

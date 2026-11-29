@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"ehang.io/nps-mux"
+	nps_mux "github.com/Ning0v0/NPS_Rebuild/lib/mux"
 	"github.com/beego/beego/v2/core/logs"
 	kcp "github.com/xtaci/kcp-go/v5"
 
@@ -277,7 +277,7 @@ loop:
 	for {
 		select {
 		case <-s.ticker.C:
-			if s.tunnel != nil && s.tunnel.IsClose {
+			if s.tunnel != nil && s.tunnel.IsClosed() {
 				s.Close()
 				break loop
 			}

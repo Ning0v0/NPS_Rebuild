@@ -2,10 +2,7 @@ module github.com/Ning0v0/NPS_Rebuild
 
 go 1.26.2
 
-replace ehang.io/nps-mux => github.com/ehang-io/nps-mux v0.0.0-20210407130203-4afa0c10c992
-
 require (
-	ehang.io/nps-mux v0.0.0-20210407130203-4afa0c10c992
 	fyne.io/fyne/v2 v2.8.3
 	github.com/beego/beego/v2 v2.3.10
 	github.com/c4milo/unpackit v1.0.0

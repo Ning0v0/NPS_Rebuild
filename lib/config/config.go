@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -13,7 +12,7 @@ import (
 type CommonConfig struct {
 	Server           string
 	VKey             string
-	Tp               string //bridgeType kcp or tcp
+	Tp               string // bridgeType kcp or tcp
 	AutoReconnection bool
 	ProxyUrl         string
 	Client           *file.Client
@@ -38,70 +37,93 @@ type Config struct {
 	LocalServer  []*LocalServer
 }
 
+var sectionHeaderRe = regexp.MustCompile(`(?m)^\[[^\[\]\r\n]+\]`)
+
 func NewConfig(path string) (c *Config, err error) {
 	c = new(Config)
-	var b []byte
-	if b, err = common.ReadAllFromFile(path); err != nil {
-		return
-	} else {
-		if c.content, err = common.ParseStr(string(b)); err != nil {
-			return nil, err
+	b, err := common.ReadAllFromFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if c.content, err = common.ParseStr(string(b)); err != nil {
+		return nil, err
+	}
+	indices := sectionHeaderRe.FindAllStringIndex(c.content, -1)
+	seen := make(map[string]bool, len(indices))
+	for _, idx := range indices {
+		title := c.content[idx[0]:idx[1]]
+		if seen[title] {
+			return nil, fmt.Errorf("Item names %s are not allowed to be duplicated", title)
 		}
-		if c.title, err = getAllTitle(c.content); err != nil {
-			return
-		}
-		var nowIndex int
-		var nextIndex int
-		var nowContent string
-		for i := 0; i < len(c.title); i++ {
-			nowIndex = strings.Index(c.content, c.title[i]) + len(c.title[i])
-			if i < len(c.title)-1 {
-				nextIndex = strings.Index(c.content, c.title[i+1])
-			} else {
-				nextIndex = len(c.content)
-			}
-			nowContent = c.content[nowIndex:nextIndex]
+		seen[title] = true
+		c.title = append(c.title, title)
+	}
 
-			if strings.Index(getTitleContent(c.title[i]), "secret") == 0 && !strings.Contains(nowContent, "mode") {
-				local := delLocalService(nowContent)
-				local.Type = "secret"
-				c.LocalServer = append(c.LocalServer, local)
-				continue
-			}
-			//except mode
-			if strings.Index(getTitleContent(c.title[i]), "p2p") == 0 && !strings.Contains(nowContent, "mode") {
-				local := delLocalService(nowContent)
-				local.Type = "p2p"
-				c.LocalServer = append(c.LocalServer, local)
-				continue
-			}
-			//health set
-			if strings.Index(getTitleContent(c.title[i]), "health") == 0 {
-				c.Healths = append(c.Healths, dealHealth(nowContent))
-				continue
-			}
-			switch c.title[i] {
-			case "[common]":
-				c.CommonConfig = dealCommon(nowContent)
-			default:
-				if strings.Index(nowContent, "host") > -1 {
-					h := dealHost(nowContent)
-					h.Remark = getTitleContent(c.title[i])
-					c.Hosts = append(c.Hosts, h)
-				} else {
-					t := dealTunnel(nowContent)
-					t.Remark = getTitleContent(c.title[i])
-					c.Tasks = append(c.Tasks, t)
+	for i, idx := range indices {
+		title := c.title[i]
+		start := idx[1]
+		end := len(c.content)
+		if i < len(indices)-1 {
+			end = indices[i+1][0]
+		}
+		nowContent := c.content[start:end]
+		titleName := getTitleContent(title)
+
+		if strings.HasPrefix(titleName, "secret") && !strings.Contains(nowContent, "mode") {
+			local := delLocalService(nowContent)
+			local.Type = "secret"
+			c.LocalServer = append(c.LocalServer, local)
+			continue
+		}
+		if strings.HasPrefix(titleName, "p2p") && !strings.Contains(nowContent, "mode") {
+			local := delLocalService(nowContent)
+			local.Type = "p2p"
+			c.LocalServer = append(c.LocalServer, local)
+			continue
+		}
+		if strings.HasPrefix(titleName, "health") {
+			c.Healths = append(c.Healths, dealHealth(nowContent))
+			continue
+		}
+		switch title {
+		case "[common]":
+			c.CommonConfig = dealCommon(nowContent)
+		default:
+			if strings.Contains(nowContent, "host") {
+				h := dealHost(nowContent)
+				h.Remark = titleName
+				c.Hosts = append(c.Hosts, h)
+			} else {
+				t, terr := dealTunnel(nowContent)
+				if terr != nil {
+					return nil, terr
 				}
+				t.Remark = titleName
+				c.Tasks = append(c.Tasks, t)
 			}
 		}
 	}
-	return
+	return c, nil
 }
 
 func getTitleContent(s string) string {
-	re, _ := regexp.Compile(`[\[\]]`)
-	return re.ReplaceAllString(s, "")
+	return strings.Trim(strings.TrimSpace(s), "[]")
+}
+
+func splitKeyValue(line string) (string, string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+		return "", "", false
+	}
+	parts := strings.SplitN(line, "=", 2)
+	k := strings.TrimSpace(parts[0])
+	if k == "" {
+		return "", "", false
+	}
+	if len(parts) == 1 {
+		return k, "", true
+	}
+	return k, strings.TrimSpace(parts[1]), true
 }
 
 func dealCommon(s string) *CommonConfig {
@@ -109,47 +131,45 @@ func dealCommon(s string) *CommonConfig {
 	c.Client = file.NewClient("", true, true)
 	c.Client.Cnf = new(file.Config)
 	for _, v := range splitStr(s) {
-		item := strings.Split(v, "=")
-		if len(item) == 0 {
+		key, val, ok := splitKeyValue(v)
+		if !ok {
 			continue
-		} else if len(item) == 1 {
-			item = append(item, "")
 		}
-		switch item[0] {
+		switch key {
 		case "server_addr":
-			c.Server = item[1]
+			c.Server = val
 		case "vkey":
-			c.VKey = item[1]
+			c.VKey = val
 		case "conn_type":
-			c.Tp = item[1]
+			c.Tp = val
 		case "auto_reconnection":
-			c.AutoReconnection = common.GetBoolByStr(item[1])
+			c.AutoReconnection = common.GetBoolByStr(val)
 		case "basic_username":
-			c.Client.Cnf.U = item[1]
+			c.Client.Cnf.U = val
 		case "basic_password":
-			c.Client.Cnf.P = item[1]
+			c.Client.Cnf.P = val
 		case "web_password":
-			c.Client.WebPassword = item[1]
+			c.Client.WebPassword = val
 		case "web_username":
-			c.Client.WebUserName = item[1]
+			c.Client.WebUserName = val
 		case "compress":
-			c.Client.Cnf.Compress = common.GetBoolByStr(item[1])
+			c.Client.Cnf.Compress = common.GetBoolByStr(val)
 		case "crypt":
-			c.Client.Cnf.Crypt = common.GetBoolByStr(item[1])
+			c.Client.Cnf.Crypt = common.GetBoolByStr(val)
 		case "proxy_url":
-			c.ProxyUrl = item[1]
+			c.ProxyUrl = val
 		case "rate_limit":
-			c.Client.RateLimit = common.GetIntNoErrByStr(item[1])
+			c.Client.RateLimit = common.GetIntNoErrByStr(val)
 		case "flow_limit":
-			c.Client.Flow.FlowLimit = int64(common.GetIntNoErrByStr(item[1]))
+			c.Client.Flow.FlowLimit = int64(common.GetIntNoErrByStr(val))
 		case "max_conn":
-			c.Client.MaxConn = common.GetIntNoErrByStr(item[1])
+			c.Client.MaxConn = common.GetIntNoErrByStr(val)
 		case "remark":
-			c.Client.Remark = item[1]
+			c.Client.Remark = val
 		case "pprof_addr":
-			common.InitPProfFromArg(item[1])
+			common.InitPProfFromArg(val)
 		case "disconnect_timeout":
-			c.DisconnectTime = common.GetIntNoErrByStr(item[1])
+			c.DisconnectTime = common.GetIntNoErrByStr(val)
 		}
 	}
 	return c
@@ -161,26 +181,24 @@ func dealHost(s string) *file.Host {
 	h.Scheme = "all"
 	var headerChange string
 	for _, v := range splitStr(s) {
-		item := strings.Split(v, "=")
-		if len(item) == 0 {
+		key, val, ok := splitKeyValue(v)
+		if !ok {
 			continue
-		} else if len(item) == 1 {
-			item = append(item, "")
 		}
-		switch strings.TrimSpace(item[0]) {
+		switch key {
 		case "host":
-			h.Host = item[1]
+			h.Host = val
 		case "target_addr":
-			h.Target.TargetStr = strings.Replace(item[1], ",", "\n", -1)
+			h.Target.TargetStr = strings.ReplaceAll(val, ",", "\n")
 		case "host_change":
-			h.HostChange = item[1]
+			h.HostChange = val
 		case "scheme":
-			h.Scheme = item[1]
+			h.Scheme = val
 		case "location":
-			h.Location = item[1]
+			h.Location = val
 		default:
-			if strings.Contains(item[0], "header") {
-				headerChange += strings.Replace(item[0], "header_", "", -1) + ":" + item[1] + "\n"
+			if strings.HasPrefix(key, "header_") {
+				headerChange += strings.TrimPrefix(key, "header_") + ":" + val + "\n"
 			}
 			h.HeaderChange = headerChange
 		}
@@ -191,88 +209,81 @@ func dealHost(s string) *file.Host {
 func dealHealth(s string) *file.Health {
 	h := &file.Health{}
 	for _, v := range splitStr(s) {
-		item := strings.Split(v, "=")
-		if len(item) == 0 {
+		key, val, ok := splitKeyValue(v)
+		if !ok {
 			continue
-		} else if len(item) == 1 {
-			item = append(item, "")
 		}
-		switch strings.TrimSpace(item[0]) {
+		switch key {
 		case "health_check_timeout":
-			h.HealthCheckTimeout = common.GetIntNoErrByStr(item[1])
+			h.HealthCheckTimeout = common.GetIntNoErrByStr(val)
 		case "health_check_max_failed":
-			h.HealthMaxFail = common.GetIntNoErrByStr(item[1])
+			h.HealthMaxFail = common.GetIntNoErrByStr(val)
 		case "health_check_interval":
-			h.HealthCheckInterval = common.GetIntNoErrByStr(item[1])
+			h.HealthCheckInterval = common.GetIntNoErrByStr(val)
 		case "health_http_url":
-			h.HttpHealthUrl = item[1]
+			h.HttpHealthUrl = val
 		case "health_check_type":
-			h.HealthCheckType = item[1]
+			h.HealthCheckType = val
 		case "health_check_target":
-			h.HealthCheckTarget = item[1]
+			h.HealthCheckTarget = val
 		}
 	}
 	return h
 }
 
-func dealTunnel(s string) *file.Tunnel {
+func dealTunnel(s string) (*file.Tunnel, error) {
 	t := &file.Tunnel{}
 	t.Target = new(file.Target)
 	for _, v := range splitStr(s) {
-		item := strings.Split(v, "=")
-		if len(item) == 0 {
+		key, val, ok := splitKeyValue(v)
+		if !ok {
 			continue
-		} else if len(item) == 1 {
-			item = append(item, "")
 		}
-		switch strings.TrimSpace(item[0]) {
+		switch key {
 		case "server_port":
-			t.Ports = item[1]
+			t.Ports = val
 		case "server_ip":
-			t.ServerIp = item[1]
+			t.ServerIp = val
 		case "mode":
-			t.Mode = item[1]
+			t.Mode = val
 		case "target_addr":
-			t.Target.TargetStr = strings.Replace(item[1], ",", "\n", -1)
+			t.Target.TargetStr = strings.ReplaceAll(val, ",", "\n")
 		case "target_port":
-			t.Target.TargetStr = item[1]
+			t.Target.TargetStr = val
 		case "target_ip":
-			t.TargetAddr = item[1]
+			t.TargetAddr = val
 		case "password":
-			t.Password = item[1]
+			t.Password = val
 		case "local_path":
-			t.LocalPath = item[1]
+			t.LocalPath = val
 		case "strip_pre":
-			t.StripPre = item[1]
+			t.StripPre = val
 		case "multi_account":
 			t.MultiAccount = &file.MultiAccount{}
-			if common.FileExists(item[1]) {
-				if b, err := common.ReadAllFromFile(item[1]); err != nil {
-					panic(err)
-				} else {
-					if content, err := common.ParseStr(string(b)); err != nil {
-						panic(err)
-					} else {
-						t.MultiAccount.AccountMap = dealMultiUser(content)
-					}
+			if common.FileExists(val) {
+				b, err := common.ReadAllFromFile(val)
+				if err != nil {
+					return nil, fmt.Errorf("read multi_account file %s: %w", val, err)
 				}
+				content, err := common.ParseStr(string(b))
+				if err != nil {
+					return nil, fmt.Errorf("parse multi_account file %s: %w", val, err)
+				}
+				t.MultiAccount.AccountMap = dealMultiUser(content)
 			}
 		}
 	}
-	return t
-
+	return t, nil
 }
 
 func dealMultiUser(s string) map[string]string {
 	multiUserMap := make(map[string]string)
 	for _, v := range splitStr(s) {
-		item := strings.Split(v, "=")
-		if len(item) == 0 {
+		key, val, ok := splitKeyValue(v)
+		if !ok {
 			continue
-		} else if len(item) == 1 {
-			item = append(item, "")
 		}
-		multiUserMap[strings.TrimSpace(item[0])] = item[1]
+		multiUserMap[key] = val
 	}
 	return multiUserMap
 }
@@ -280,50 +291,25 @@ func dealMultiUser(s string) map[string]string {
 func delLocalService(s string) *LocalServer {
 	l := new(LocalServer)
 	for _, v := range splitStr(s) {
-		item := strings.Split(v, "=")
-		if len(item) == 0 {
+		key, val, ok := splitKeyValue(v)
+		if !ok {
 			continue
-		} else if len(item) == 1 {
-			item = append(item, "")
 		}
-		switch item[0] {
+		switch key {
 		case "local_port":
-			l.Port = common.GetIntNoErrByStr(item[1])
+			l.Port = common.GetIntNoErrByStr(val)
 		case "local_ip":
-			l.Ip = item[1]
+			l.Ip = val
 		case "password":
-			l.Password = item[1]
+			l.Password = val
 		case "target_addr":
-			l.Target = item[1]
+			l.Target = val
 		}
 	}
 	return l
 }
 
-func getAllTitle(content string) (arr []string, err error) {
-	var re *regexp.Regexp
-	re, err = regexp.Compile(`(?m)^\[[^\[\]\r\n]+\]`)
-	if err != nil {
-		return
-	}
-	arr = re.FindAllString(content, -1)
-	m := make(map[string]bool)
-	for _, v := range arr {
-		if _, ok := m[v]; ok {
-			err = errors.New(fmt.Sprintf("Item names %s are not allowed to be duplicated", v))
-			return
-		}
-		m[v] = true
-	}
-	return
-}
-
-func splitStr(s string) (configDataArr []string) {
-	if common.IsWindows() {
-		configDataArr = strings.Split(s, "\r\n")
-	}
-	if len(configDataArr) < 3 {
-		configDataArr = strings.Split(s, "\n")
-	}
-	return
+func splitStr(s string) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.Split(s, "\n")
 }

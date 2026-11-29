@@ -18,7 +18,6 @@ func TestServerConfig() {
 		if v.Mode == "udp" {
 			isInArr(&postUdpArr, v.Port, v.Remark, "udp")
 		} else if v.Port != 0 {
-
 			isInArr(&postTcpArr, v.Port, v.Remark, "tcp")
 		}
 		return true
@@ -32,7 +31,7 @@ func TestServerConfig() {
 
 	if p := beego.AppConfig.DefaultString("bridge_port", ""); p != "" {
 		if port, err := strconv.Atoi(p); err != nil {
-			log.Fatalln("get Server and client communication portserror:", err)
+			log.Fatalln("get Server and client communication ports error:", err)
 		} else if beego.AppConfig.DefaultString("bridge_type", "") == "kcp" {
 			isInArr(&postUdpArr, port, "Server and client communication ports", "udp")
 		} else {
@@ -40,25 +39,27 @@ func TestServerConfig() {
 		}
 	}
 
-	if p := beego.AppConfig.DefaultString("httpProxyPort", ""); p != "" {
+	if p := beego.AppConfig.DefaultString("http_proxy_port", ""); p != "" {
 		if port, err := strconv.Atoi(p); err != nil {
 			log.Fatalln("get http port error:", err)
-		} else {
-			isInArr(&postTcpArr, port, "https port", "tcp")
+		} else if port > 0 {
+			isInArr(&postTcpArr, port, "http port", "tcp")
 		}
 	}
 	if p := beego.AppConfig.DefaultString("https_proxy_port", ""); p != "" {
 		if b, err := beego.AppConfig.Bool("https_just_proxy"); !(err == nil && b) {
 			if port, err := strconv.Atoi(p); err != nil {
 				log.Fatalln("get https port error", err)
-			} else {
-				if beego.AppConfig.DefaultString("pemPath", "") != "" && !common.FileExists(filepath.Join(common.GetRunPath(), beego.AppConfig.DefaultString("pemPath", ""))) {
-					log.Fatalf("ssl certFile %s is not exist", beego.AppConfig.DefaultString("pemPath", ""))
+			} else if port > 0 {
+				certPath := beego.AppConfig.DefaultString("https_default_cert_file", "")
+				keyPath := beego.AppConfig.DefaultString("https_default_key_file", "")
+				if certPath != "" && !common.FileExists(filepath.Join(common.GetRunPath(), certPath)) {
+					log.Fatalf("ssl certFile %s is not exist", certPath)
 				}
-				if beego.AppConfig.DefaultString("keyPath", "") != "" && !common.FileExists(filepath.Join(common.GetRunPath(), beego.AppConfig.DefaultString("keyPath", ""))) {
-					log.Fatalf("ssl keyFile %s is not exist", beego.AppConfig.DefaultString("pemPath", ""))
+				if keyPath != "" && !common.FileExists(filepath.Join(common.GetRunPath(), keyPath)) {
+					log.Fatalf("ssl keyFile %s is not exist", keyPath)
 				}
-				isInArr(&postTcpArr, port, "http port", "tcp")
+				isInArr(&postTcpArr, port, "https port", "tcp")
 			}
 		}
 	}
@@ -80,5 +81,4 @@ func isInArr(arr *[]int, val int, remark string, tp string) {
 		}
 	}
 	*arr = append(*arr, val)
-	return
 }
