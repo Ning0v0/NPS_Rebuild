@@ -85,7 +85,11 @@ func (https *HttpsServer) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certi
 	if serverName != "" {
 		r := buildHttpsRequest(serverName)
 		if host, err := file.GetDb().GetInfoByHost(serverName, r); err == nil {
-			if cert, err := https.loadCertCached(host.CertFilePath, host.KeyFilePath); err == nil {
+			host.RLock()
+			certPath := host.CertFilePath
+			keyPath := host.KeyFilePath
+			host.RUnlock()
+			if cert, err := https.loadCertCached(certPath, keyPath); err == nil {
 				return cert, nil
 			}
 		}
@@ -98,6 +102,12 @@ func (https *HttpsServer) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certi
 // Start runs either SNI passthrough mode (https_just_proxy=true) or TLS-terminating reverse proxy mode.
 func (https *HttpsServer) Start() error {
 	if b, err := beego.AppConfig.Bool("https_just_proxy"); err == nil && b {
+		https.tlsSrvMu.Lock()
+		closed := https.closed
+		https.tlsSrvMu.Unlock()
+		if closed {
+			return nil
+		}
 		conn.Accept(https.listener, func(c net.Conn) {
 			https.handleHttps(c)
 		})

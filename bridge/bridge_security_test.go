@@ -443,3 +443,33 @@ func TestConfigModeNewConfCannotOverwriteClientIdOrNilCnfPanic(t *testing.T) {
 		t.Fatal("HasTarget matched partial prefix 127.0.0.1:8 instead of exact target line")
 	}
 }
+
+func TestBridgeRejectsPubClientDataChannelsAndUnknownFlagsCloseConn(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+	pub := &file.Client{Id: 1, VerifyKey: "pubvkey-only", Status: true, NoStore: true, NoDisplay: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(pub)
+	defer func() { _ = file.GetDb().DelClient(pub.Id) }()
+
+	// 1. Public vkey client must be rejected on WORK_CHAN and WORK_FILE
+	for _, flag := range []string{common.WORK_CHAN, common.WORK_FILE} {
+		s, c := net.Pipe()
+		b.typeDeal(flag, conn.NewConn(s), pub.Id, "0.27.13")
+		buf := make([]byte, 1)
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c.Read(buf); err == nil {
+			_ = c.Close()
+			t.Fatalf("expected public client to be closed immediately on %s", flag)
+		}
+		_ = c.Close()
+	}
+
+	// 2. Unknown flag in typeDeal must close connection instead of leaking FD
+	s2, c2 := net.Pipe()
+	b.typeDeal("BAD!", conn.NewConn(s2), pub.Id, "0.27.13")
+	_ = c2.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c2.Read(make([]byte, 1)); err == nil {
+		_ = c2.Close()
+		t.Fatal("expected unknown typeDeal flag to close connection")
+	}
+	_ = c2.Close()
+}

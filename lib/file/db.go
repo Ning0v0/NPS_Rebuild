@@ -18,7 +18,8 @@ import (
 )
 
 type DbUtils struct {
-	JsonDb *JsonDb
+	JsonDb  *JsonDb
+	writeMu sync.Mutex
 }
 
 var (
@@ -98,14 +99,17 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 	var exist bool
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if v.Status && v.VerifyKey != "" && crypt.ConstantTimeEqual(common.Getverifyval(v.VerifyKey), vKey) {
-			v.Lock()
+		v.Lock()
+		active := v.Status && v.VerifyKey != ""
+		vkey := v.VerifyKey
+		if active && crypt.ConstantTimeEqual(common.Getverifyval(vkey), vKey) {
 			v.Addr = common.GetIpByAddr(addr)
-			v.Unlock()
 			id = v.Id
 			exist = true
+			v.Unlock()
 			return false
 		}
+		v.Unlock()
 		return true
 	})
 	if exist {
@@ -115,6 +119,8 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 }
 
 func (s *DbUtils) NewTask(t *Tunnel) (err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if t.Mode == "secret" || t.Mode == "p2p" {
 		if strings.TrimSpace(t.Password) == "" {
 			return errors.New("secret/p2p mode requires a non-empty password")
@@ -250,6 +256,8 @@ func MatchHost(pattern, reqHost string) bool {
 }
 
 func (s *DbUtils) NewHost(t *Host) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if !IsValidHostPattern(t.Host) {
 		return errors.New("invalid host pattern")
 	}
@@ -314,6 +322,8 @@ func (s *DbUtils) DelClient(id int) error {
 }
 
 func (s *DbUtils) NewClient(c *Client) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if c.Cnf == nil {
 		c.Cnf = new(Config)
 	}
@@ -387,7 +397,10 @@ func (s *DbUtils) VerifyVkey(vkey string, id int) (res bool) {
 	res = true
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if v.VerifyKey == vkey && v.Id != id {
+		v.RLock()
+		vk := v.VerifyKey
+		v.RUnlock()
+		if vk == vkey && v.Id != id {
 			res = false
 			return false
 		}
@@ -400,7 +413,10 @@ func (s *DbUtils) VerifyUserName(username string, id int) (res bool) {
 	res = true
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if v.WebUserName == username && v.Id != id {
+		v.RLock()
+		un := v.WebUserName
+		v.RUnlock()
+		if un == username && v.Id != id {
 			res = false
 			return false
 		}
@@ -454,7 +470,10 @@ func (s *DbUtils) GetClientIdByVkey(vkey string) (id int, err error) {
 	var exist bool
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if v.VerifyKey != "" && crypt.ConstantTimeEqual(crypt.Md5(v.VerifyKey), vkey) {
+		v.RLock()
+		vk := v.VerifyKey
+		v.RUnlock()
+		if vk != "" && crypt.ConstantTimeEqual(crypt.Md5(vk), vkey) {
 			exist = true
 			id = v.Id
 			return false
@@ -522,8 +541,11 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 		v.RUnlock()
 		if loc == "" {
 			loc = "/"
+		} else if !strings.HasPrefix(loc, "/") {
+			loc = "/" + loc
 		}
-		if strings.HasPrefix(reqPath, loc) {
+		cleanLoc := strings.TrimSuffix(loc, "/")
+		if loc == "/" || reqPath == cleanLoc || strings.HasPrefix(reqPath, cleanLoc+"/") {
 			isExact := !strings.Contains(pattern, "*")
 			locLen := len(loc)
 			if h == nil || locLen > bestLocLen || (locLen == bestLocLen && isExact && !bestExact) || (locLen == bestLocLen && isExact == bestExact && vid < h.Id) {

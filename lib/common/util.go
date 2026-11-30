@@ -112,6 +112,9 @@ func isValidHeaderName(name string) bool {
 	if name == "" {
 		return false
 	}
+	if strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Transfer-Encoding") {
+		return false
+	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]
 		if c <= 0x20 || c >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", rune(c)) {

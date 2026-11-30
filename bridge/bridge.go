@@ -189,7 +189,12 @@ func (s *Bridge) StartTunnel() error {
 	go s.ping()
 	if s.tunnelType == "kcp" {
 		logs.Info("server start, the bridge type is %s, the bridge port is %d", s.tunnelType, s.TunnelPort)
-		return conn.NewKcpListenerAndProcess(net.JoinHostPort(beego.AppConfig.DefaultString("bridge_ip", ""), beego.AppConfig.DefaultString("bridge_port", "")), func(c net.Conn) {
+		addr := net.JoinHostPort(beego.AppConfig.DefaultString("bridge_ip", ""), beego.AppConfig.DefaultString("bridge_port", ""))
+		return conn.NewKcpListenerAndProcessWithSetter(addr, func(l net.Listener) {
+			s.listenerMu.Lock()
+			s.listener = l
+			s.listenerMu.Unlock()
+		}, func(c net.Conn) {
 			s.cliProcess(conn.NewConn(c))
 		})
 	} else {
@@ -370,6 +375,10 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		go s.GetHealthFromClient(id, c)
 		logs.Info("clientId %d connection succeeded, address:%s ", id, c.Conn.RemoteAddr())
 	case common.WORK_CHAN:
+		if isPub {
+			_ = c.Close()
+			return
+		}
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(muxConn, nil, nil, vs)); loaded {
 			cl := v.(*Client)
@@ -413,6 +422,10 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		}
 		return
 	case common.WORK_FILE:
+		if isPub {
+			_ = c.Close()
+			return
+		}
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(nil, muxConn, nil, vs)); loaded {
 			cl := v.(*Client)
@@ -450,6 +463,9 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 				_ = c.WriteLenContent([]byte(svrAddr))
 			}
 		}
+		return
+	default:
+		_ = c.Close()
 		return
 	}
 	c.SetAlive(s.tunnelType)

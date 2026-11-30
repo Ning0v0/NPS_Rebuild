@@ -487,3 +487,54 @@ func TestDisabledClientBlockedAndReverseProxyRewriteHeaders(t *testing.T) {
 		t.Fatalf("expected single X-Forwarded-For IP when addOrigin=true, got %q", gotXFF)
 	}
 }
+
+func TestHTTPHeadDoesNotPoisonGetCacheAndSSEBypassesCache(t *testing.T) {
+	db := file.InitDbForTest(t.TempDir())
+	var sseHits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/events" {
+			sseHits.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: hello\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write([]byte("full-get-payload"))
+	}))
+	defer backend.Close()
+	backendAddr := strings.TrimPrefix(backend.URL, "http://")
+
+	cli := &file.Client{Id: 20, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewHost(&file.Host{
+		Id:       20,
+		Host:     "cachehead.test",
+		Scheme:   "all",
+		Location: "/",
+		Client:   cli,
+		Flow:     &file.Flow{},
+		Target:   &file.Target{TargetStr: backendAddr},
+	})
+
+	hs := NewHttp(nil, nil, 0, 0, true, 16, false)
+	hs.bridge = dialBridge{}
+
+	// 1. Send HEAD first, then GET -> GET must still receive full body (not poisoned 0 bytes!)
+	hs.handleProxyRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "http://cachehead.test/file.txt", nil), "http")
+	rrGet := httptest.NewRecorder()
+	hs.handleProxyRequest(rrGet, httptest.NewRequest(http.MethodGet, "http://cachehead.test/file.txt", nil), "http")
+	if rrGet.Body.String() != "full-get-payload" {
+		t.Fatalf("CRITICAL: HEAD poisoned GET cache, got body %q", rrGet.Body.String())
+	}
+
+	// 2. SSE response must bypass cache completely
+	for i := 0; i < 2; i++ {
+		hs.handleProxyRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://cachehead.test/events", nil), "http")
+	}
+	if sseHits.Load() != 2 {
+		t.Fatalf("expected SSE requests to bypass cache (2 hits), got %d", sseHits.Load())
+	}
+}

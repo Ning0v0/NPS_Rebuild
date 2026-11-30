@@ -69,8 +69,8 @@ func TestGetTunnelDealClientDataAndDashboard(t *testing.T) {
 	}
 
 	dash := GetDashboardData()
-	if dash["inletFlowCount"] != 200 || dash["exportFlowCount"] != 400 {
-		t.Fatalf("unexpected flow totals in dashboard: in=%v out=%v", dash["inletFlowCount"], dash["exportFlowCount"])
+	if dash["inletFlowCount"] != int64(200) || dash["exportFlowCount"] != int64(400) {
+		t.Fatalf("unexpected flow totals in dashboard: in=%v (%T) out=%v (%T)", dash["inletFlowCount"], dash["inletFlowCount"], dash["exportFlowCount"], dash["exportFlowCount"])
 	}
 	if _, ok := dash["io_send"]; !ok {
 		t.Fatal("expected io_send key to always be present in dashboard data")

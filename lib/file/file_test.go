@@ -237,4 +237,17 @@ func TestGetInfoByHostDeterministicExactPrecedenceAndConcurrentSafe(t *testing.T
 		}()
 	}
 	wg.Wait()
+
+	// Path boundary check: /api rule must NOT hijack /apiv2
+	_ = db.NewHost(&Host{Id: 3, Host: "api.example.com", Scheme: "all", Location: "/api", Client: c1, Target: &Target{TargetStr: "10.0.0.3:80"}})
+	reqBoundary := httptest.NewRequest(http.MethodGet, "http://api.example.com/apiv2/users", nil)
+	hBound, err := db.GetInfoByHost("api.example.com", reqBoundary)
+	if err != nil || hBound.Id != 2 {
+		t.Fatalf("expected /apiv2 to route to / host Id=2, not /api host Id=3: got %+v (%v)", hBound, err)
+	}
+	reqSub := httptest.NewRequest(http.MethodGet, "http://api.example.com/api/users", nil)
+	hSub, err := db.GetInfoByHost("api.example.com", reqSub)
+	if err != nil || hSub.Id != 3 {
+		t.Fatalf("expected /api/users to route to /api host Id=3, got %+v (%v)", hSub, err)
+	}
 }

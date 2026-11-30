@@ -19,10 +19,17 @@ func NewTcpListenerAndProcess(addr string, f func(c net.Conn), listener *net.Lis
 }
 
 func NewKcpListenerAndProcess(addr string, f func(c net.Conn)) error {
+	return NewKcpListenerAndProcessWithSetter(addr, nil, f)
+}
+
+func NewKcpListenerAndProcessWithSetter(addr string, onListen func(net.Listener), f func(c net.Conn)) error {
 	kcpListener, err := kcp.ListenWithOptions(addr, nil, 150, 3)
 	if err != nil {
 		logs.Error(err)
 		return err
+	}
+	if onListen != nil {
+		onListen(kcpListener)
 	}
 	for {
 		c, err := kcpListener.AcceptKCP()

@@ -528,8 +528,8 @@ func GetDashboardData() map[string]interface{} {
 	})
 	data["clientCount"] = clientTotal
 	data["clientOnlineCount"] = c
-	data["inletFlowCount"] = int(in)
-	data["exportFlowCount"] = int(out)
+	data["inletFlowCount"] = in
+	data["exportFlowCount"] = out
 	var tcp, udp, secret, socks5, p2p, http int
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		switch value.(*file.Tunnel).Mode {
@@ -694,8 +694,8 @@ func GetUserDashboardData(clientID int) map[string]interface{} {
 		return true
 	})
 	data["hostCount"] = hostCount
-	data["inletFlowCount"] = int(in)
-	data["exportFlowCount"] = int(out)
+	data["inletFlowCount"] = in
+	data["exportFlowCount"] = out
 	data["tcpC"] = tcp
 	data["udpCount"] = udp
 	data["socks5Count"] = socks5

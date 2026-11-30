@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -94,7 +95,7 @@ func NewConfig(path string) (c *Config, err error) {
 				h.Remark = titleName
 				c.Hosts = append(c.Hosts, h)
 			} else {
-				t, terr := dealTunnel(nowContent)
+				t, terr := dealTunnel(nowContent, filepath.Dir(path))
 				if terr != nil {
 					return nil, terr
 				}
@@ -247,7 +248,7 @@ func dealHealth(s string) *file.Health {
 	return h
 }
 
-func dealTunnel(s string) (*file.Tunnel, error) {
+func dealTunnel(s string, baseDir ...string) (*file.Tunnel, error) {
 	t := &file.Tunnel{}
 	t.Target = new(file.Target)
 	for _, v := range splitStr(s) {
@@ -276,14 +277,21 @@ func dealTunnel(s string) (*file.Tunnel, error) {
 			t.StripPre = val
 		case "multi_account":
 			t.MultiAccount = &file.MultiAccount{}
-			if common.FileExists(val) {
-				b, err := common.ReadAllFromFile(val)
+			acctPath := val
+			if !common.FileExists(acctPath) && len(baseDir) > 0 && baseDir[0] != "" && !filepath.IsAbs(acctPath) {
+				candidate := filepath.Join(baseDir[0], acctPath)
+				if common.FileExists(candidate) {
+					acctPath = candidate
+				}
+			}
+			if common.FileExists(acctPath) {
+				b, err := common.ReadAllFromFile(acctPath)
 				if err != nil {
-					return nil, fmt.Errorf("read multi_account file %s: %w", val, err)
+					return nil, fmt.Errorf("read multi_account file %s: %w", acctPath, err)
 				}
 				content, err := common.ParseStr(string(b))
 				if err != nil {
-					return nil, fmt.Errorf("parse multi_account file %s: %w", val, err)
+					return nil, fmt.Errorf("parse multi_account file %s: %w", acctPath, err)
 				}
 				t.MultiAccount.AccountMap = dealMultiUser(content)
 			}

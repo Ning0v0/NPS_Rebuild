@@ -182,6 +182,10 @@ func isCacheableResponse(resp *http.Response) bool {
 	if resp.Header.Get("Set-Cookie") != "" {
 		return false
 	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") || strings.Contains(ct, "multipart/x-mixed-replace") {
+		return false
+	}
 	cc := strings.ToLower(resp.Header.Get("Cache-Control"))
 	if strings.Contains(cc, "no-store") || strings.Contains(cc, "private") || strings.Contains(cc, "no-cache") {
 		return false
@@ -260,7 +264,9 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 			w.WriteHeader(cached.statusCode)
 			if r.Method != http.MethodHead {
 				n, _ := w.Write(cached.body)
-				host.Flow.Add(0, int64(n))
+				if host.Flow != nil {
+					host.Flow.Add(0, int64(n))
+				}
 			}
 			return
 		}
@@ -315,7 +321,7 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 		},
 	}
 
-	if cacheKey != "" {
+	if cacheKey != "" && r.Method == http.MethodGet {
 		rp.ModifyResponse = func(resp *http.Response) error {
 			if !isCacheableResponse(resp) {
 				return nil

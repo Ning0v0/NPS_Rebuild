@@ -168,20 +168,28 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	if explicit && err == nil && b && !auth {
 		file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 			v := value.(*file.Client)
-			if !v.Status || v.NoDisplay {
+			v.RLock()
+			status := v.Status
+			noDisplay := v.NoDisplay
+			webUser := v.WebUserName
+			webPass := v.WebPassword
+			vkey := v.VerifyKey
+			cid := v.Id
+			v.RUnlock()
+			if !status || noDisplay {
 				return true
 			}
-			if v.WebUserName == "" && v.WebPassword == "" {
-				if username == "user" && v.VerifyKey != "" && crypt.ConstantTimeEqual(v.VerifyKey, password) {
+			if webUser == "" && webPass == "" {
+				if username == "user" && vkey != "" && crypt.ConstantTimeEqual(vkey, password) {
 					auth = true
 				}
-			} else if v.WebUserName != "" && crypt.ConstantTimeEqual(v.WebUserName, username) && v.WebPassword != "" && crypt.CheckPassword(v.WebPassword, password) {
+			} else if webUser != "" && crypt.ConstantTimeEqual(webUser, username) && webPass != "" && crypt.CheckPassword(webPass, password) {
 				auth = true
 			}
 			if auth {
 				isAdmin = false
-				loginClientID = v.Id
-				loginUsername = v.WebUserName
+				loginClientID = cid
+				loginUsername = webUser
 				return false
 			}
 			return true
@@ -272,7 +280,7 @@ func (self *LoginController) Register() {
 	}
 	username := self.GetString("username")
 	password := self.GetString("password")
-	if username == "" || password == "" || len(username) > 64 || len(password) > 72 || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
+	if strings.TrimSpace(username) == "" || password == "" || len(username) > 64 || len(password) > 72 || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "please check your input"}
 		_ = self.ServeJSON()
 		return

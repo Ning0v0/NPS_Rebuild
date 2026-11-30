@@ -148,3 +148,23 @@ local_port=19002
 		t.Fatalf("expected negative config quotas clamped to 0: %+v", cfg.CommonConfig)
 	}
 }
+
+func TestMultiAccountResolvesRelativeToConfigDir(t *testing.T) {
+	tmp := t.TempDir()
+	acctPath := filepath.Join(tmp, "multi_account.conf")
+	if err := os.WriteFile(acctPath, []byte("alice=s3cr3t\n"), 0600); err != nil {
+		t.Fatalf("write multi_account: %v", err)
+	}
+	cfgPath := filepath.Join(tmp, "npc.conf")
+	body := "[common]\nserver_addr=127.0.0.1:8024\n[socks5]\nmode=socks5\nserver_port=19009\nmulti_account=multi_account.conf\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+		t.Fatalf("write npc.conf: %v", err)
+	}
+	cfg, err := NewConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	if len(cfg.Tasks) != 1 || cfg.Tasks[0].MultiAccount == nil || cfg.Tasks[0].MultiAccount.AccountMap["alice"] != "s3cr3t" {
+		t.Fatalf("expected relative multi_account.conf resolved from config dir, got %+v", cfg.Tasks)
+	}
+}

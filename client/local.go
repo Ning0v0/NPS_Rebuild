@@ -20,6 +20,7 @@ import (
 
 var (
 	LocalServer   []*net.TCPListener
+	p2pServices   []proxy.Service
 	udpConn       net.Conn
 	muxSession    *nps_mux.Mux
 	fileServer    []*http.Server
@@ -69,6 +70,8 @@ func CloseLocalServer() {
 	lock.Lock()
 	listeners := LocalServer
 	LocalServer = nil
+	p2pSvrs := p2pServices
+	p2pServices = nil
 	servers := fileServer
 	fileServer = nil
 	oldMux := muxSession
@@ -81,6 +84,9 @@ func CloseLocalServer() {
 	lock.Unlock()
 
 	for _, v := range listeners {
+		_ = v.Close()
+	}
+	for _, v := range p2pSvrs {
 		_ = v.Close()
 	}
 	for _, v := range servers {
@@ -142,10 +148,18 @@ func StartLocalServer(l *config.LocalServer, config *config.CommonConfig) error 
 	switch l.Type {
 	case "p2ps":
 		logs.Info("successful start-up of local socks5 monitoring, port", l.Port)
-		return proxy.NewSock5ModeServer(p2pNetBridge, task).Start()
+		svr := proxy.NewSock5ModeServer(p2pNetBridge, task)
+		lock.Lock()
+		p2pServices = append(p2pServices, svr)
+		lock.Unlock()
+		return svr.Start()
 	case "p2pt":
 		logs.Info("successful start-up of local tcp trans monitoring, port", l.Port)
-		return proxy.NewTunnelModeServer(proxy.HandleTrans, p2pNetBridge, task).Start()
+		svr := proxy.NewTunnelModeServer(proxy.HandleTrans, p2pNetBridge, task)
+		lock.Lock()
+		p2pServices = append(p2pServices, svr)
+		lock.Unlock()
+		return svr.Start()
 	case "p2p", "secret":
 		listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: l.Port})
 		if err != nil {

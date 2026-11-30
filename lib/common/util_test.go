@@ -174,4 +174,17 @@ func TestCheckAuthStrictBasicAndProxyFallbackAndFileExists(t *testing.T) {
 	if FileExists("") || FileExists("/nonexistent/path/for/nps/test") {
 		t.Fatal("FileExists must return false for empty or nonexistent path")
 	}
+
+	// Empty SOCKS5 UDP domain name must be rejected
+	emptyDomain := []byte{0x00, 0x00, 0x00, domainName, 0x00, 0x00, 0x50}
+	if _, err := ReadUDPDatagram(bytes.NewReader(emptyDomain)); err == nil {
+		t.Fatal("expected empty domain UDP datagram to be rejected")
+	}
+
+	// Framing headers Content-Length / Transfer-Encoding must not be injected via HeaderChange
+	reqHdr := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+	ChangeHostAndHeader(reqHdr, "", "Content-Length: 999\nTransfer-Encoding: chunked\nX-Custom: ok", "127.0.0.1:1234", false)
+	if reqHdr.Header.Get("Content-Length") != "" || reqHdr.Header.Get("Transfer-Encoding") != "" || reqHdr.Header.Get("X-Custom") != "ok" {
+		t.Fatalf("unexpected headers after ChangeHostAndHeader: %v", reqHdr.Header)
+	}
 }

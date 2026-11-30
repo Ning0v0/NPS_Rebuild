@@ -271,8 +271,11 @@ func (s *ClientController) ChangeStatus() {
 	}
 	id := s.getIntNoErr("id")
 	if client, err := file.GetDb().GetClient(id); err == nil {
-		client.Status = s.getBoolNoErr("status")
-		if !client.Status {
+		newStatus := s.getBoolNoErr("status")
+		client.Lock()
+		client.Status = newStatus
+		client.Unlock()
+		if !newStatus {
 			server.DelClientConnect(client.Id)
 		}
 		file.GetDb().JsonDb.StoreClientsToJsonFile()

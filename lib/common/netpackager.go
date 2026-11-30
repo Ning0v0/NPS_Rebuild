@@ -68,6 +68,9 @@ func (addr *Addr) Decode(b []byte) error {
 			return errors.New("decode error: missing domain length")
 		}
 		addrlen := int(b[pos])
+		if addrlen == 0 {
+			return errors.New("decode error: empty domain name")
+		}
 		pos++
 		if len(b) < pos+addrlen+2 {
 			return errors.New("decode error: truncated domain address")
@@ -172,6 +175,9 @@ func ReadUDPDatagram(r io.Reader) (*UDPDatagram, error) {
 	case ipV6:
 		hlen = 22
 	case domainName:
+		if b[4] == 0 {
+			return nil, errors.New("empty domain name")
+		}
 		hlen = 7 + int(b[4])
 	default:
 		return nil, errors.New("addr not support")
