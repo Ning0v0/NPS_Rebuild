@@ -227,4 +227,21 @@ func TestMuxRejectsEmptyDataFrameAndSupportsConcurrentWrite(t *testing.T) {
 		t.Fatalf("ReadFull after concurrent writes: %v", err)
 	}
 	wg.Wait()
+
+	// writeBandwidth.SetCopySize accepts full >64KB counts without uint16 wraparound
+	wb := newWriteBandwidth()
+	wb.SetCopySize(65536)
+	if wb.bufLength != 65536 {
+		t.Fatalf("expected bufLength=65536 without uint16 truncation, got %d", wb.bufLength)
+	}
+
+	// priorityQueue.Push after Stop returns false without retaining elements
+	pq := new(priorityQueue)
+	pq.New()
+	pq.Stop()
+	pack := muxPack.Get()
+	if pq.Push(pack) {
+		t.Fatal("expected Push on stopped priorityQueue to return false")
+	}
+	muxPack.Put(pack)
 }

@@ -144,7 +144,7 @@ func splitKeyValue(line string) (string, string, bool) {
 }
 
 func dealCommon(s string) *CommonConfig {
-	c := &CommonConfig{}
+	c := &CommonConfig{Tp: "tcp"}
 	c.Client = file.NewClient("", true, true)
 	c.Client.Cnf = new(file.Config)
 	for _, v := range splitStr(s) {

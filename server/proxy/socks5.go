@@ -160,9 +160,10 @@ func (s *Sock5ModeServer) doConnect(c net.Conn, command uint8) {
 	if command == associateMethod {
 		ltype = common.CONN_UDP
 	}
+	localProxy := s.task.Target != nil && s.task.Target.LocalProxy
 	_ = s.DealClient(conn.NewConn(c), s.task.Client, addr, nil, ltype, func() {
 		s.sendReply(c, succeeded)
-	}, s.task.Flow, s.task.Target.LocalProxy)
+	}, s.task.Flow, localProxy)
 }
 
 // conn
@@ -209,13 +210,20 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 	if tcpAddr, ok := c.RemoteAddr().(*net.TCPAddr); ok {
 		peerIP = tcpAddr.IP
 	}
+	var localIP net.IP
+	if tcpLocal, ok := c.LocalAddr().(*net.TCPAddr); ok {
+		localIP = tcpLocal.IP
+	}
 	serverIP := "0.0.0.0"
-	if peerIP != nil {
+	if localIP != nil && !localIP.IsUnspecified() && (!common.IsPublicIP(peerIP) || common.IsPublicIP(localIP)) {
+		serverIP = localIP.String()
+	} else if peerIP != nil {
 		serverIP = common.GetServerIpByClientIp(peerIP)
 	}
 	s.sendUdpReply(c, reply, succeeded, serverIP)
 
-	link := conn.NewLink("udp5", "", s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, c.RemoteAddr().String(), false)
+	// UDP5 frames are carried over raw mux.conn without nested TLS/Snappy wrapping on client/server.
+	link := conn.NewLink("udp5", "", false, false, c.RemoteAddr().String(), false)
 	target, err := s.bridge.SendLinkInfo(s.task.Client.Id, link, s.task)
 	if err != nil {
 		logs.Warn("get connection from client id %d error %s", s.task.Client.Id, err.Error())
@@ -327,7 +335,7 @@ func (s *Sock5ModeServer) handleConn(c net.Conn) {
 		_ = c.Close()
 		return
 	}
-	needAuth := (s.task.Client.Cnf.U != "" && s.task.Client.Cnf.P != "") || (s.task.MultiAccount != nil && len(s.task.MultiAccount.AccountMap) > 0)
+	needAuth := (s.task.Client != nil && s.task.Client.Cnf != nil && s.task.Client.Cnf.U != "" && s.task.Client.Cnf.P != "") || (s.task.MultiAccount != nil && len(s.task.MultiAccount.AccountMap) > 0)
 	requiredMethod := byte(0)
 	if needAuth {
 		requiredMethod = UserPassAuth
@@ -397,7 +405,7 @@ func (s *Sock5ModeServer) Auth(c net.Conn) error {
 			_, _ = c.Write([]byte{userAuthVersion, authFailure})
 			return errors.New("auth failed")
 		}
-	} else {
+	} else if s.task.Client != nil && s.task.Client.Cnf != nil {
 		U = s.task.Client.Cnf.U
 		P = s.task.Client.Cnf.P
 	}

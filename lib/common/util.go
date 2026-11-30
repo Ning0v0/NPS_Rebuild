@@ -482,34 +482,36 @@ func GetIntranetIp() (error, string) {
 	if err != nil {
 		return nil, ""
 	}
+	var fallbackV6 string
 	for _, address := range addrs {
 		// 检查ip地址判断是否回环地址
-		if ipnet, ok := address.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+		if ipnet, ok := address.(*net.IPNet); ok && !ipnet.IP.IsLoopback() && !ipnet.IP.IsLinkLocalUnicast() {
 			if ipnet.IP.To4() != nil {
 				return nil, ipnet.IP.To4().String()
 			}
+			if fallbackV6 == "" {
+				fallbackV6 = ipnet.IP.String()
+			}
 		}
+	}
+	if fallbackV6 != "" {
+		return nil, fallbackV6
 	}
 	return errors.New("get intranet ip error"), ""
 }
 
 func IsPublicIP(IP net.IP) bool {
-	if IP.IsLoopback() || IP.IsLinkLocalMulticast() || IP.IsLinkLocalUnicast() {
+	if IP == nil || IP.IsUnspecified() || IP.IsLoopback() || IP.IsPrivate() || IP.IsMulticast() || IP.IsLinkLocalMulticast() || IP.IsLinkLocalUnicast() {
 		return false
 	}
 	if ip4 := IP.To4(); ip4 != nil {
-		switch true {
-		case ip4[0] == 10:
+		// Block RFC 6598 CGNAT (100.64.0.0/10) and 0.0.0.0/8
+		if ip4[0] == 0 || (ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127) {
 			return false
-		case ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31:
-			return false
-		case ip4[0] == 192 && ip4[1] == 168:
-			return false
-		default:
-			return true
 		}
+		return true
 	}
-	return false
+	return IP.IsGlobalUnicast()
 }
 
 func GetServerIpByClientIp(clientIp net.IP) string {

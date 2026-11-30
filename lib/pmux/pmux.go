@@ -65,14 +65,22 @@ func (pMux *PortMux) Start() error {
 	if err != nil {
 		return err
 	}
-	pMux.Listener, err = net.ListenTCP("tcp", tcpAddr)
+	l, err := net.ListenTCP("tcp", tcpAddr)
 	if err != nil {
 		logs.Error(err)
 		return err
 	}
+	pMux.mu.Lock()
+	if pMux.isClose {
+		pMux.mu.Unlock()
+		_ = l.Close()
+		return nil
+	}
+	pMux.Listener = l
+	pMux.mu.Unlock()
 	go func() {
 		for {
-			conn, err := pMux.Listener.Accept()
+			conn, err := l.Accept()
 			if err != nil {
 				logs.Warn(err)
 				_ = pMux.Close()

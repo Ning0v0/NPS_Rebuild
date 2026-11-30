@@ -1,11 +1,14 @@
 package server
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/server/connection"
 	beego "github.com/beego/beego/v2/server/web"
 )
 
@@ -126,4 +129,30 @@ func TestGetTunnelDealClientDataAndDashboard(t *testing.T) {
 	if err := StopServer(1); err != nil {
 		t.Fatalf("StopServer(1) for secret task failed: %v", err)
 	}
+}
+
+func TestShutdownClosesSharedPortMuxListener(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("alloc port: %v", err)
+	}
+	sharedPort := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	tmp := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmp, "conf"), 0755)
+	confPath := filepath.Join(tmp, "conf", "nps.conf")
+	body := fmt.Sprintf("appname = nps\nrunmode = dev\nbridge_port = %d\nhttp_proxy_port = %d\n", sharedPort, sharedPort)
+	_ = os.WriteFile(confPath, []byte(body), 0600)
+	_ = beego.LoadAppConfig("ini", confPath)
+
+	connection.InitConnectionService()
+	Shutdown()
+
+	// After Shutdown(), the shared port must be released and re-bindable immediately
+	rebind, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", sharedPort))
+	if err != nil {
+		t.Fatalf("expected shared pmux port %d to be closed by Shutdown: %v", sharedPort, err)
+	}
+	_ = rebind.Close()
 }

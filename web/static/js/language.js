@@ -92,7 +92,7 @@
 		}
 		$.each($(dom + ' [langtag]'), function (i, item) {
 			var index = $(item).attr('langtag');
-			string = languages['content'][index.toLowerCase()];
+			var string = languages['content'][index.toLowerCase()];
 			switch ($.type(string)) {
 				case 'string':
 					break;

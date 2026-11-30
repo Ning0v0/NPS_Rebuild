@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"net"
 	"strconv"
 	"strings"
 
@@ -140,7 +141,11 @@ func (s *IndexController) Add() {
 	localProxy := allowLocalProxy && s.getBoolNoErr("local_proxy")
 	serverIP := ""
 	if allowMultiIP {
-		serverIP = s.GetString("server_ip")
+		serverIP = strings.TrimSpace(s.GetString("server_ip"))
+		if serverIP != "" && net.ParseIP(serverIP) == nil {
+			s.ajaxErr("invalid server IP")
+			return
+		}
 	}
 
 	t := &file.Tunnel{
@@ -257,6 +262,14 @@ func (s *IndexController) Edit() {
 	}
 	allowLocalProxy, _ := beego.AppConfig.Bool("allow_local_proxy")
 	allowMultiIP, _ := beego.AppConfig.Bool("allow_multi_ip")
+	newServerIP := ""
+	if allowMultiIP {
+		newServerIP = strings.TrimSpace(s.GetString("server_ip"))
+		if newServerIP != "" && net.ParseIP(newServerIP) == nil {
+			s.ajaxErr("invalid server IP")
+			return
+		}
+	}
 
 	t.RLock()
 	wasRunning := t.Status
@@ -268,7 +281,7 @@ func (s *IndexController) Edit() {
 	t.Client = client
 	t.Port = newPort
 	if allowMultiIP {
-		t.ServerIp = s.GetString("server_ip")
+		t.ServerIp = newServerIP
 	}
 	t.Mode = newMode
 	t.Target = &file.Target{
@@ -398,6 +411,14 @@ func (s *IndexController) AddHost() {
 		certFilePath = s.GetString("cert_file_path")
 		keyFilePath = s.GetString("key_file_path")
 	}
+	scheme := strings.TrimSpace(s.GetString("scheme"))
+	if scheme == "" {
+		scheme = "all"
+	}
+	if scheme != "all" && scheme != "http" && scheme != "https" {
+		s.ajaxErr("invalid scheme")
+		return
+	}
 	h := &file.Host{
 		Id:           int(file.GetDb().JsonDb.GetHostId()),
 		Host:         hostPattern,
@@ -407,7 +428,7 @@ func (s *IndexController) AddHost() {
 		Remark:       s.GetString("remark"),
 		Location:     s.GetString("location"),
 		Flow:         &file.Flow{},
-		Scheme:       s.GetString("scheme"),
+		Scheme:       scheme,
 		KeyFilePath:  keyFilePath,
 		CertFilePath: certFilePath,
 	}
@@ -461,7 +482,14 @@ func (s *IndexController) EditHost() {
 	if newLocation == "" {
 		newLocation = "/"
 	}
-	newScheme := s.GetString("scheme")
+	newScheme := strings.TrimSpace(s.GetString("scheme"))
+	if newScheme == "" {
+		newScheme = "all"
+	}
+	if newScheme != "all" && newScheme != "http" && newScheme != "https" {
+		s.ajaxErr("invalid scheme")
+		return
+	}
 	if !file.IsValidHostPattern(newHost) {
 		s.ajaxErr("invalid host pattern")
 		return

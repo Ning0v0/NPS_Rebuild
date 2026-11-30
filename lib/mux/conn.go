@@ -323,7 +323,7 @@ func (Self *receiveWindow) Read(p []byte, id int32) (n int, err error) {
 	}
 	Self.bw.StartRead()
 	n, err = Self.readFromQueue(p, id)
-	Self.bw.SetCopySize(uint16(n))
+	Self.bw.SetCopySize(n)
 	return
 }
 
@@ -680,8 +680,10 @@ func (Self *writeBandwidth) StartRead() {
 	}
 }
 
-func (Self *writeBandwidth) SetCopySize(n uint16) {
-	Self.bufLength += uint32(n)
+func (Self *writeBandwidth) SetCopySize(n int) {
+	if n > 0 {
+		Self.bufLength += uint32(n)
+	}
 	Self.endRead()
 }
 

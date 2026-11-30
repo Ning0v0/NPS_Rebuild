@@ -4,25 +4,35 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/pmux"
 	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
 )
 
-var pMux *pmux.PortMux
-var bridgePort string
-var httpsPort string
-var httpPort string
-var webPort string
+var (
+	connMu     sync.Mutex
+	pMux       *pmux.PortMux
+	bridgePort string
+	httpsPort  string
+	httpPort   string
+	webPort    string
+)
 
 func InitConnectionService() {
+	connMu.Lock()
+	defer connMu.Unlock()
+	if pMux != nil {
+		_ = pMux.Close()
+		pMux = nil
+	}
 	bridgePort = beego.AppConfig.DefaultString("bridge_port", "")
 	httpsPort = beego.AppConfig.DefaultString("https_proxy_port", "")
 	httpPort = beego.AppConfig.DefaultString("http_proxy_port", "")
 	webPort = beego.AppConfig.DefaultString("web_port", "")
 
-	if httpPort == bridgePort || httpsPort == bridgePort || webPort == bridgePort {
+	if bridgePort != "" && (httpPort == bridgePort || httpsPort == bridgePort || webPort == bridgePort) {
 		port, err := strconv.Atoi(bridgePort)
 		if err != nil {
 			logs.Error("invalid bridge_port:", err)
@@ -32,44 +42,74 @@ func InitConnectionService() {
 	}
 }
 
+// CloseConnectionService closes the shared PortMux listener if active.
+func CloseConnectionService() {
+	connMu.Lock()
+	pm := pMux
+	pMux = nil
+	connMu.Unlock()
+	if pm != nil {
+		_ = pm.Close()
+	}
+}
+
 func GetBridgeListener(tp string) (net.Listener, error) {
-	logs.Info("server start, the bridge type is %s, the bridge port is %s", tp, bridgePort)
+	connMu.Lock()
+	pm := pMux
+	bp := bridgePort
+	connMu.Unlock()
+	logs.Info("server start, the bridge type is %s, the bridge port is %s", tp, bp)
 	var p int
 	var err error
-	if p, err = strconv.Atoi(bridgePort); err != nil {
+	if p, err = strconv.Atoi(bp); err != nil {
 		return nil, err
 	}
-	if pMux != nil {
-		return pMux.GetClientListener(), nil
+	if pm != nil {
+		return pm.GetClientListener(), nil
 	}
 	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(beego.AppConfig.DefaultString("bridge_ip", "")), Port: p})
 }
 
 func GetHttpListener() (net.Listener, error) {
-	if pMux != nil && httpPort == bridgePort {
-		logs.Info("start http listener, port is", bridgePort)
-		return pMux.GetHttpListener(), nil
+	connMu.Lock()
+	pm := pMux
+	hp := httpPort
+	bp := bridgePort
+	connMu.Unlock()
+	if pm != nil && hp == bp {
+		logs.Info("start http listener, port is", bp)
+		return pm.GetHttpListener(), nil
 	}
-	logs.Info("start http listener, port is", httpPort)
-	return getTcpListener(beego.AppConfig.DefaultString("http_proxy_ip", ""), httpPort)
+	logs.Info("start http listener, port is", hp)
+	return getTcpListener(beego.AppConfig.DefaultString("http_proxy_ip", ""), hp)
 }
 
 func GetHttpsListener() (net.Listener, error) {
-	if pMux != nil && httpsPort == bridgePort {
-		logs.Info("start https listener, port is", bridgePort)
-		return pMux.GetHttpsListener(), nil
+	connMu.Lock()
+	pm := pMux
+	hsp := httpsPort
+	bp := bridgePort
+	connMu.Unlock()
+	if pm != nil && hsp == bp {
+		logs.Info("start https listener, port is", bp)
+		return pm.GetHttpsListener(), nil
 	}
-	logs.Info("start https listener, port is", httpsPort)
-	return getTcpListener(beego.AppConfig.DefaultString("http_proxy_ip", ""), httpsPort)
+	logs.Info("start https listener, port is", hsp)
+	return getTcpListener(beego.AppConfig.DefaultString("http_proxy_ip", ""), hsp)
 }
 
 func GetWebManagerListener() (net.Listener, error) {
-	if pMux != nil && webPort == bridgePort {
-		logs.Info("Web management start, access port is", bridgePort)
-		return pMux.GetManagerListener(), nil
+	connMu.Lock()
+	pm := pMux
+	wp := webPort
+	bp := bridgePort
+	connMu.Unlock()
+	if pm != nil && wp == bp {
+		logs.Info("Web management start, access port is", bp)
+		return pm.GetManagerListener(), nil
 	}
-	logs.Info("web management start, access port is", webPort)
-	return getTcpListener(beego.AppConfig.DefaultString("web_ip", ""), webPort)
+	logs.Info("web management start, access port is", wp)
+	return getTcpListener(beego.AppConfig.DefaultString("web_ip", ""), wp)
 }
 
 func getTcpListener(ip, p string) (net.Listener, error) {

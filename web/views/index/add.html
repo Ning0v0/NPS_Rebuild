@@ -135,7 +135,11 @@
     function resetForm() {
         $(".form-group[id]").css("display", "none");
         $("#usecase span").css("display", "none");
-        o = $("#type").val();
+        var o = $("#type").val();
+        if (!o || !arr[o]) {
+            $("#type").val('tcp');
+            o = 'tcp';
+        }
         $('#case' + o).css("display", "inline")
         for (var i = 0; i < arr[o].length; i++) {
             $("#" + arr[o][i]).css("display", "block")

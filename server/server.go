@@ -14,6 +14,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
+	"github.com/Ning0v0/NPS_Rebuild/server/connection"
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 	beego "github.com/beego/beego/v2/server/web"
@@ -74,6 +75,7 @@ func Shutdown() {
 		db.JsonDb.StoreTasksToJsonFile()
 		db.JsonDb.StoreClientsToJsonFile()
 	}
+	connection.CloseConnectionService()
 	tool.StopSystemInfo()
 }
 

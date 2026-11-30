@@ -26,11 +26,11 @@ func (Self *priorityQueue) New() {
 	Self.cond = sync.NewCond(&Self.mu)
 }
 
-func (Self *priorityQueue) Push(packager *muxPackager) {
+func (Self *priorityQueue) Push(packager *muxPackager) bool {
 	Self.mu.Lock()
 	if Self.stop {
 		Self.mu.Unlock()
-		return
+		return false
 	}
 	switch packager.flag {
 	case muxPingFlag, muxPingReturn:
@@ -42,6 +42,7 @@ func (Self *priorityQueue) Push(packager *muxPackager) {
 	}
 	Self.cond.Signal()
 	Self.mu.Unlock()
+	return true
 }
 
 func (Self *priorityQueue) Pop() *muxPackager {

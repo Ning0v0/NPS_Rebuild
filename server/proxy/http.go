@@ -310,6 +310,12 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 			if prior, ok := pr.In.Header["X-Forwarded-For"]; ok {
 				pr.Out.Header["X-Forwarded-For"] = append([]string(nil), prior...)
 			}
+			if s.addOrigin {
+				pr.Out.Header.Set("X-Forwarded-Proto", scheme)
+				if pr.In.Host != "" {
+					pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
+				}
+			}
 			common.ChangeHostAndHeader(pr.Out, host.HostChange, host.HeaderChange, pr.In.RemoteAddr, s.addOrigin)
 			if _, ok := pr.Out.Header["User-Agent"]; !ok {
 				pr.Out.Header.Set("User-Agent", "")

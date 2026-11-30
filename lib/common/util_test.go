@@ -187,4 +187,12 @@ func TestCheckAuthStrictBasicAndProxyFallbackAndFileExists(t *testing.T) {
 	if reqHdr.Header.Get("Content-Length") != "" || reqHdr.Header.Get("Transfer-Encoding") != "" || reqHdr.Header.Get("X-Custom") != "ok" {
 		t.Fatalf("unexpected headers after ChangeHostAndHeader: %v", reqHdr.Header)
 	}
+
+	// IsPublicIP classification for CGNAT, private, IPv6 ULA, and public IPv4/IPv6
+	if IsPublicIP(net.ParseIP("100.64.0.1")) || IsPublicIP(net.ParseIP("10.0.0.1")) || IsPublicIP(net.ParseIP("fd00::1")) {
+		t.Fatal("private/CGNAT/ULA IPs must not be treated as public")
+	}
+	if !IsPublicIP(net.ParseIP("1.1.1.1")) || !IsPublicIP(net.ParseIP("2606:4700:4700::1111")) {
+		t.Fatal("public IPv4 and IPv6 addresses must be recognized as public")
+	}
 }

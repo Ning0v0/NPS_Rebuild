@@ -810,4 +810,42 @@ web_password = adminpass
 	if strings.Contains(dashPage.Body.String(), `langtag="word-"`) {
 		t.Fatalf("dashboard rendered broken empty langtag word-")
 	}
+
+	// 5. Reject invalid server_ip and invalid host scheme
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_multi_ip = true
+`)
+	cVal := &file.Client{Id: 30, VerifyKey: "vkey-val-30", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(cVal)
+	defer cVal.Rate.Stop()
+	lRR := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"adminpass"}}, nil, nil)
+	cAdmin := lRR.Result().Cookies()
+	pRR := doReq(http.MethodGet, "/client/list", nil, cAdmin, nil)
+	mTok := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(pRR.Body.String())
+	csrfAdmin := map[string]string{"X-CSRF-Token": mTok[1]}
+
+	badIPRR := doReq(http.MethodPost, "/index/add", url.Values{
+		"client_id": {"30"},
+		"type":      {"tcp"},
+		"port":      {"25001"},
+		"server_ip": {"not-an-ip"},
+		"target":    {"127.0.0.1:80"},
+	}, cAdmin, csrfAdmin)
+	if !strings.Contains(badIPRR.Body.String(), `"status": 0`) && !strings.Contains(badIPRR.Body.String(), `"status":0`) {
+		t.Fatalf("expected invalid server_ip to be rejected: %s", badIPRR.Body.String())
+	}
+
+	badSchemeRR := doReq(http.MethodPost, "/index/addhost", url.Values{
+		"client_id": {"30"},
+		"host":      {"scheme.example.com"},
+		"scheme":    {"ftp"},
+		"target":    {"127.0.0.1:80"},
+	}, cAdmin, csrfAdmin)
+	if !strings.Contains(badSchemeRR.Body.String(), `"status": 0`) && !strings.Contains(badSchemeRR.Body.String(), `"status":0`) {
+		t.Fatalf("expected invalid scheme 'ftp' to be rejected: %s", badSchemeRR.Body.String())
+	}
 }

@@ -250,4 +250,18 @@ func TestGetInfoByHostDeterministicExactPrecedenceAndConcurrentSafe(t *testing.T
 	if err != nil || hSub.Id != 3 {
 		t.Fatalf("expected /api/users to route to /api host Id=3, got %+v (%v)", hSub, err)
 	}
+
+	// Loading clients.json with negative quotas clamps them to 0
+	tmpLoad := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmpLoad, "conf"), 0755)
+	_ = os.WriteFile(filepath.Join(tmpLoad, "conf", "clients.json"), []byte(`[{"Id":5,"VerifyKey":"vk-neg-load-5","Status":true,"RateLimit":-5,"MaxConn":-2,"MaxTunnelNum":-1,"Flow":{"FlowLimit":-10}}]`), 0600)
+	dbLoad := InitDbForTest(tmpLoad)
+	loadedCli, err := dbLoad.GetClient(5)
+	if err != nil {
+		t.Fatalf("load client 5: %v", err)
+	}
+	defer loadedCli.Rate.Stop()
+	if loadedCli.RateLimit != 0 || loadedCli.MaxConn != 0 || loadedCli.MaxTunnelNum != 0 || loadedCli.Flow.FlowLimit != 0 {
+		t.Fatalf("expected negative quotas clamped on load, got %+v", loadedCli)
+	}
 }

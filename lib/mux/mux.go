@@ -138,7 +138,10 @@ func (s *Mux) sendInfo(flag uint8, id int32, data interface{}) {
 		_ = s.Close()
 		return
 	}
-	s.writeQueue.Push(pack)
+	if !s.writeQueue.Push(pack) {
+		pack.releaseBuffers()
+		muxPack.Put(pack)
+	}
 }
 
 func (s *Mux) writeSession() {

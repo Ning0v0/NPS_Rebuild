@@ -167,4 +167,7 @@ func TestMultiAccountResolvesRelativeToConfigDir(t *testing.T) {
 	if len(cfg.Tasks) != 1 || cfg.Tasks[0].MultiAccount == nil || cfg.Tasks[0].MultiAccount.AccountMap["alice"] != "s3cr3t" {
 		t.Fatalf("expected relative multi_account.conf resolved from config dir, got %+v", cfg.Tasks)
 	}
+	if cfg.CommonConfig.Tp != "tcp" {
+		t.Fatalf("expected omitted conn_type to default to tcp, got %q", cfg.CommonConfig.Tp)
+	}
 }

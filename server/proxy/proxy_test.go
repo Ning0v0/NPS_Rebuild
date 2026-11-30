@@ -537,4 +537,48 @@ func TestHTTPHeadDoesNotPoisonGetCacheAndSSEBypassesCache(t *testing.T) {
 	if sseHits.Load() != 2 {
 		t.Fatalf("expected SSE requests to bypass cache (2 hits), got %d", sseHits.Load())
 	}
+
+	// 3. Verify X-Forwarded-Proto and X-Forwarded-Host when addOrigin=true, and safe Sock5 nil Client.Cnf
+	var gotProto, gotXFH string
+	bOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotProto = r.Header.Get("X-Forwarded-Proto")
+		gotXFH = r.Header.Get("X-Forwarded-Host")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer bOrigin.Close()
+	_ = db.NewHost(&file.Host{
+		Id:       21,
+		Host:     "proto.test",
+		Scheme:   "all",
+		Location: "/",
+		Client:   cli,
+		Flow:     &file.Flow{},
+		Target:   &file.Target{TargetStr: strings.TrimPrefix(bOrigin.URL, "http://")},
+	})
+	hsProto := NewHttp(nil, nil, 0, 0, false, 0, true)
+	hsProto.bridge = dialBridge{}
+	hsProto.handleProxyRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://proto.test/", nil), "https")
+	if gotProto != "https" || gotXFH != "proto.test" {
+		t.Fatalf("expected X-Forwarded-Proto=https & X-Forwarded-Host=proto.test, got %q / %q", gotProto, gotXFH)
+	}
+
+	nilCnfTask := &file.Tunnel{
+		Id:     9,
+		Mode:   "socks5",
+		Client: &file.Client{Id: 9, Status: true}, // Cnf is nil
+	}
+	s5 := NewSock5ModeServer(dialBridge{}, nilCnfTask)
+	sp1, cp1 := net.Pipe()
+	doneS5 := make(chan struct{})
+	go func() {
+		s5.handleConn(sp1)
+		close(doneS5)
+	}()
+	_, _ = cp1.Write([]byte{5, 1, 0})
+	var gre [2]byte
+	_, _ = io.ReadFull(cp1, gre[:])
+	_, _ = cp1.Write([]byte{5, 2, 0}) // BIND command (unsupported -> closes cleanly without panic)
+	_, _ = io.ReadAll(cp1)
+	_ = cp1.Close()
+	<-doneS5
 }
