@@ -208,3 +208,33 @@ func TestClientGetConnAtomicMaxConnAndTargetTrim(t *testing.T) {
 		t.Fatalf("expected trimmed round-robin targets, got %q and %q", got1, got2)
 	}
 }
+
+func TestGetInfoByHostDeterministicExactPrecedenceAndConcurrentSafe(t *testing.T) {
+	db := InitDbForTest(t.TempDir())
+	c1 := &Client{Id: 1, VerifyKey: "vkey-host-prec-1", Status: true, Cnf: &Config{}, Flow: &Flow{}}
+	c2 := &Client{Id: 2, VerifyKey: "vkey-host-prec-2", Status: true, Cnf: &Config{}, Flow: &Flow{}}
+	_ = db.NewClient(c1)
+	_ = db.NewClient(c2)
+	defer func() {
+		_ = db.DelClient(1)
+		_ = db.DelClient(2)
+	}()
+
+	// Wildcard registered before exact host (both with empty Location)
+	_ = db.NewHost(&Host{Id: 1, Host: "*.example.com", Scheme: "all", Location: "", Client: c1, Target: &Target{TargetStr: "10.0.0.1:80"}})
+	_ = db.NewHost(&Host{Id: 2, Host: "api.example.com", Scheme: "all", Location: "", Client: c2, Target: &Target{TargetStr: "10.0.0.2:80"}})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "http://api.example.com/v1/users", nil)
+			h, err := db.GetInfoByHost("api.example.com", req)
+			if err != nil || h.Id != 2 {
+				t.Errorf("expected exact host Id=2 to beat wildcard Id=1 deterministically, got %+v (err=%v)", h, err)
+			}
+		}()
+	}
+	wg.Wait()
+}

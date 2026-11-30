@@ -25,6 +25,9 @@ type P2PServer struct {
 	waiterSem  chan struct{}
 	listenerMu sync.Mutex
 	listener   *net.UDPConn
+	closed     bool
+	stopCh     chan struct{}
+	stopOnce   sync.Once
 }
 
 type p2p struct {
@@ -39,6 +42,7 @@ func NewP2PServer(p2pPort int) *P2PServer {
 		p2pPort:   p2pPort,
 		p2p:       make(map[string]*p2p),
 		waiterSem: make(chan struct{}, maxP2PVisitorWaiters),
+		stopCh:    make(chan struct{}),
 	}
 }
 
@@ -49,6 +53,11 @@ func (s *P2PServer) Start() error {
 		return err
 	}
 	s.listenerMu.Lock()
+	if s.closed {
+		s.listenerMu.Unlock()
+		_ = l.Close()
+		return nil
+	}
 	s.listener = l
 	s.listenerMu.Unlock()
 	for {
@@ -69,7 +78,13 @@ func (s *P2PServer) Start() error {
 }
 
 func (s *P2PServer) Close() error {
+	s.stopOnce.Do(func() {
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+	})
 	s.listenerMu.Lock()
+	s.closed = true
 	l := s.listener
 	s.listenerMu.Unlock()
 	if l != nil {
@@ -141,7 +156,11 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 				}
 				break
 			}
-			time.Sleep(time.Second)
+			select {
+			case <-s.stopCh:
+				return
+			case <-time.After(time.Second):
+			}
 		}
 		s.p2pMu.Lock()
 		delete(s.p2p, arr[0])

@@ -322,6 +322,9 @@ func (s *Mux) newMsg(connection *conn, pack *muxPackager) (err error) {
 	if connection.isClosed() {
 		return io.ErrClosedPipe
 	}
+	if pack.length == 0 {
+		return nil
+	}
 	if pack.flag == muxNewMsgPart {
 		return connection.receiveWindow.Write(pack.content, pack.length, true, pack.id)
 	}

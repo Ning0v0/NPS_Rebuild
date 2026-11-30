@@ -71,6 +71,10 @@ func (s *Conn) GetHost() (method, address string, rb []byte, err error, r *http.
 	if host == "" && r.URL != nil {
 		host = r.URL.Host
 	}
+	if strings.TrimSpace(host) == "" {
+		err = errors.New("missing target host")
+		return
+	}
 	if _, _, splitErr := net.SplitHostPort(host); splitErr == nil {
 		address = host
 		return
@@ -193,6 +197,9 @@ func (s *Conn) GetHostInfo() (h *file.Host, err error) {
 	}
 	h.Id = int(file.GetDb().JsonDb.GetHostId())
 	h.Flow = new(file.Flow)
+	if h.Target == nil {
+		h.Target = new(file.Target)
+	}
 	h.NoStore = true
 	return
 }
@@ -207,11 +214,29 @@ func (s *Conn) GetConfigInfo() (c *file.Client, err error) {
 		return nil, errors.New("empty config info")
 	}
 	c = stored.Client
+	c.Id = int(file.GetDb().JsonDb.GetClientId())
+	c.VerifyKey = ""
+	c.NowConn = 0
 	c.WebPassword = stored.WebPassword
 	c.NoStore = true
 	c.Status = true
+	if c.Cnf == nil {
+		c.Cnf = new(file.Config)
+	}
 	if c.Flow == nil {
 		c.Flow = new(file.Flow)
+	}
+	if c.RateLimit < 0 {
+		c.RateLimit = 0
+	}
+	if c.MaxConn < 0 {
+		c.MaxConn = 0
+	}
+	if c.MaxTunnelNum < 0 {
+		c.MaxTunnelNum = 0
+	}
+	if c.Flow.FlowLimit < 0 {
+		c.Flow.FlowLimit = 0
 	}
 	c.NoDisplay = false
 	return
@@ -228,6 +253,9 @@ func (s *Conn) GetTaskInfo() (t *file.Tunnel, err error) {
 	t.Id = int(file.GetDb().JsonDb.GetTaskId())
 	t.NoStore = true
 	t.Flow = new(file.Flow)
+	if t.Target == nil {
+		t.Target = new(file.Target)
+	}
 	return
 }
 

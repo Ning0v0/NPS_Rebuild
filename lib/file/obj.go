@@ -112,7 +112,7 @@ func (s *Client) GetConn() bool {
 func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Client.Id == s.Id && v.Port == t.Port && t.Port != 0 {
+		if v.Client != nil && v.Client.Id == s.Id && v.Port == t.Port && t.Port != 0 {
 			exist = true
 			return false
 		}
@@ -124,7 +124,7 @@ func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
 func (s *Client) GetTunnelNum() (num int) {
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Client.Id == s.Id {
+		if v.Client != nil && v.Client.Id == s.Id {
 			num++
 		}
 		return true
@@ -144,7 +144,7 @@ func (s *Client) HasHost(h *Host) bool {
 		if existingLoc == "" {
 			existingLoc = "/"
 		}
-		if v.Client.Id == s.Id && strings.EqualFold(v.Host, h.Host) && targetLoc == existingLoc {
+		if v.Client != nil && v.Client.Id == s.Id && strings.EqualFold(v.Host, h.Host) && targetLoc == existingLoc {
 			has = true
 			return false
 		}
@@ -217,6 +217,68 @@ type Target struct {
 
 type MultiAccount struct {
 	AccountMap map[string]string // multi account and pwd
+}
+
+func (s *Target) HasTarget(target string) bool {
+	s.RLock()
+	defer s.RUnlock()
+	for _, line := range strings.Split(strings.ReplaceAll(s.TargetStr, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Target) RemoveHealthTarget(target string, removed []string) ([]string, bool) {
+	s.Lock()
+	defer s.Unlock()
+	if s.TargetArr == nil || (len(s.TargetArr) == 0 && len(removed) == 0) {
+		raw := strings.Split(strings.ReplaceAll(s.TargetStr, "\r\n", "\n"), "\n")
+		s.TargetArr = make([]string, 0, len(raw))
+		for _, item := range raw {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				s.TargetArr = append(s.TargetArr, trimmed)
+			}
+		}
+	}
+	filtered := s.TargetArr[:0]
+	for _, item := range s.TargetArr {
+		if item != target {
+			filtered = append(filtered, item)
+		}
+	}
+	s.TargetArr = filtered
+	for _, item := range removed {
+		if item == target {
+			return removed, false
+		}
+	}
+	return append(removed, target), true
+}
+
+func (s *Target) RestoreHealthTarget(target string, removed []string) ([]string, bool) {
+	s.Lock()
+	defer s.Unlock()
+	foundRemoved := false
+	nextRemoved := make([]string, 0, len(removed))
+	for _, item := range removed {
+		if item == target && !foundRemoved {
+			foundRemoved = true
+			continue
+		}
+		nextRemoved = append(nextRemoved, item)
+	}
+	if !foundRemoved {
+		return removed, false
+	}
+	for _, item := range s.TargetArr {
+		if item == target {
+			return nextRemoved, true
+		}
+	}
+	s.TargetArr = append(s.TargetArr, target)
+	return nextRemoved, true
 }
 
 func (s *Target) GetRandomTarget() (string, error) {

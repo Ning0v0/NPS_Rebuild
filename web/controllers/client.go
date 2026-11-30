@@ -68,7 +68,7 @@ func (s *ClientController) List() {
 	if !s.isAdmin() {
 		clientId, _ = s.currentClientIDVal()
 	}
-	rawList, cnt := server.GetClientList(start, length, s.getEscapeString("search"), s.getEscapeString("sort"), s.getEscapeString("order"), clientId)
+	rawList, cnt := server.GetClientList(start, length, s.GetString("search"), s.GetString("sort"), s.GetString("order"), clientId)
 	list := make([]*file.Client, 0, len(rawList))
 	for _, c := range rawList {
 		list = append(list, sanitizeClient(c))
@@ -90,9 +90,13 @@ func (s *ClientController) Add() {
 		s.display()
 		return
 	}
-	webUserName := s.getEscapeString("web_username")
+	webUserName := s.GetString("web_username")
 	if webUserName != "" && (webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "")) {
 		s.ajaxErr("web login username is reserved, please reset")
+		return
+	}
+	if len(webUserName) > 64 {
+		s.ajaxErr("username length must not exceed 64 characters")
 		return
 	}
 	webPass := s.GetString("web_password")
@@ -112,11 +116,11 @@ func (s *ClientController) Add() {
 		VerifyKey: s.GetString("vkey"),
 		Id:        int(file.GetDb().JsonDb.GetClientId()),
 		Status:    true,
-		Remark:    s.getEscapeString("remark"),
+		Remark:    s.GetString("remark"),
 		Cnf: &file.Config{
 			U:        s.GetString("u"),
 			P:        s.GetString("p"),
-			Compress: common.GetBoolByStr(s.getEscapeString("compress")),
+			Compress: common.GetBoolByStr(s.GetString("compress")),
 			Crypt:    s.getBoolNoErr("crypt"),
 		},
 		ConfigConnAllow: s.getBoolNoErr("config_conn_allow"),
@@ -183,9 +187,9 @@ func (s *ClientController) Edit() {
 		s.ajaxErr("client ID not found")
 		return
 	}
-	webUserName := s.getEscapeString("web_username")
+	webUserName := s.GetString("web_username")
 	if webUserName != "" {
-		if webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
+		if len(webUserName) > 64 || webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
 			s.ajaxErr("web login username duplicate, please reset")
 			return
 		}
@@ -229,13 +233,13 @@ func (s *ClientController) Edit() {
 		c.MaxTunnelNum = nonNegative(s.getIntNoErr("max_tunnel"))
 		c.ConfigConnAllow = s.getBoolNoErr("config_conn_allow")
 	}
-	c.Remark = s.getEscapeString("remark")
+	c.Remark = s.GetString("remark")
 	if c.Cnf == nil {
 		c.Cnf = &file.Config{}
 	}
 	c.Cnf.U = s.GetString("u")
 	c.Cnf.P = s.GetString("p")
-	c.Cnf.Compress = common.GetBoolByStr(s.getEscapeString("compress"))
+	c.Cnf.Compress = common.GetBoolByStr(s.GetString("compress"))
 	c.Cnf.Crypt = s.getBoolNoErr("crypt")
 	if canChangeUser {
 		c.WebUserName = webUserName

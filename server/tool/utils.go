@@ -19,15 +19,31 @@ var (
 	ports          []int
 	serverStatusMu sync.RWMutex
 	ServerStatus   []map[string]interface{}
+	sysStopMu      sync.Mutex
+	sysStopCh      chan struct{}
 )
 
 func StartSystemInfo() {
 	if b, err := beego.AppConfig.Bool("system_info_display"); err == nil && b {
+		StopSystemInfo()
+		sysStopMu.Lock()
+		stop := make(chan struct{})
+		sysStopCh = stop
+		sysStopMu.Unlock()
 		serverStatusMu.Lock()
 		ServerStatus = make([]map[string]interface{}, 0, 1500)
 		serverStatusMu.Unlock()
-		go getSeverStatus()
+		go getSeverStatus(stop)
 	}
+}
+
+func StopSystemInfo() {
+	sysStopMu.Lock()
+	if sysStopCh != nil {
+		close(sysStopCh)
+		sysStopCh = nil
+	}
+	sysStopMu.Unlock()
 }
 
 func GetServerStatusSnapshots() []map[string]interface{} {
@@ -72,22 +88,37 @@ func TestServerPort(p int, m string) (b bool) {
 	return
 }
 
-func getSeverStatus() {
+func getSeverStatus(stopCh <-chan struct{}) {
 	for {
 		serverStatusMu.RLock()
 		nStatus := len(ServerStatus)
 		serverStatusMu.RUnlock()
+		waitDur := time.Minute
 		if nStatus < 10 {
-			time.Sleep(time.Second)
-		} else {
-			time.Sleep(time.Minute)
+			waitDur = time.Second
+		}
+		select {
+		case <-stopCh:
+			return
+		case <-time.After(waitDur):
 		}
 		cpuPercet, _ := cpu.Percent(0, true)
 		var cpuAll float64
 		for _, v := range cpuPercet {
 			cpuAll += v
 		}
-		m := make(map[string]interface{})
+		m := map[string]interface{}{
+			"load1":       float64(0),
+			"load5":       float64(0),
+			"load15":      float64(0),
+			"cpu":         float64(0),
+			"swap_mem":    float64(0),
+			"virtual_mem": float64(0),
+			"io_send":     uint64(0),
+			"io_recv":     uint64(0),
+			"tcp":         int64(0),
+			"udp":         int64(0),
+		}
 		if loads, err := load.Avg(); err == nil && loads != nil {
 			m["load1"] = loads.Load1
 			m["load5"] = loads.Load5
@@ -95,8 +126,6 @@ func getSeverStatus() {
 		}
 		if len(cpuPercet) > 0 {
 			m["cpu"] = math.Round(cpuAll / float64(len(cpuPercet)))
-		} else {
-			m["cpu"] = float64(0)
 		}
 		if swap, err := mem.SwapMemory(); err == nil && swap != nil {
 			m["swap_mem"] = math.Round(swap.UsedPercent)
@@ -106,7 +135,11 @@ func getSeverStatus() {
 		}
 		conn, _ := net.ProtoCounters(nil)
 		io1, _ := net.IOCounters(false)
-		time.Sleep(time.Millisecond * 500)
+		select {
+		case <-stopCh:
+			return
+		case <-time.After(time.Millisecond * 500):
+		}
 		io2, _ := net.IOCounters(false)
 		if len(io2) > 0 && len(io1) > 0 {
 			m["io_send"] = (io2[0].BytesSent - io1[0].BytesSent) * 2

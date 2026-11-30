@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
@@ -129,7 +131,16 @@ func (s *DbUtils) NewTask(t *Tunnel) (err error) {
 			return
 		}
 	}
+	if t.Id <= 0 {
+		t.Id = int(s.JsonDb.GetTaskId())
+	}
 	t.Flow = new(Flow)
+	for {
+		cur := atomic.LoadInt32(&s.JsonDb.TaskIncreaseId)
+		if int32(t.Id) <= cur || atomic.CompareAndSwapInt32(&s.JsonDb.TaskIncreaseId, cur, int32(t.Id)) {
+			break
+		}
+	}
 	s.JsonDb.Tasks.Store(t.Id, t)
 	s.JsonDb.StoreTasksToJsonFile()
 	return
@@ -248,7 +259,16 @@ func (s *DbUtils) NewHost(t *Host) error {
 	if s.IsHostExist(t) {
 		return errors.New("host has exist")
 	}
+	if t.Id <= 0 {
+		t.Id = int(s.JsonDb.GetHostId())
+	}
 	t.Flow = new(Flow)
+	for {
+		cur := atomic.LoadInt32(&s.JsonDb.HostIncreaseId)
+		if int32(t.Id) <= cur || atomic.CompareAndSwapInt32(&s.JsonDb.HostIncreaseId, cur, int32(t.Id)) {
+			break
+		}
+	}
 	s.JsonDb.Hosts.Store(t.Id, t)
 	s.JsonDb.StoreHostToJsonFile()
 	return nil
@@ -264,7 +284,7 @@ func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, in
 			if search != "" && !(v.Id == common.GetIntNoErrByStr(search) || strings.Contains(v.Host, search) || strings.Contains(v.Remark, search)) {
 				continue
 			}
-			if id == 0 || v.Client.Id == id {
+			if id == 0 || (v.Client != nil && v.Client.Id == id) {
 				cnt++
 				if start--; start < 0 {
 					if length--; length >= 0 {
@@ -278,12 +298,25 @@ func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, in
 }
 
 func (s *DbUtils) DelClient(id int) error {
-	s.JsonDb.Clients.Delete(id)
+	if val, ok := s.JsonDb.Clients.LoadAndDelete(id); ok {
+		if c, ok := val.(*Client); ok && c != nil {
+			c.Lock()
+			r := c.Rate
+			c.Rate = nil
+			c.Unlock()
+			if r != nil {
+				r.Stop()
+			}
+		}
+	}
 	s.JsonDb.StoreClientsToJsonFile()
 	return nil
 }
 
 func (s *DbUtils) NewClient(c *Client) error {
+	if c.Cnf == nil {
+		c.Cnf = new(Config)
+	}
 	if c.RateLimit < 0 {
 		c.RateLimit = 0
 	}
@@ -293,17 +326,35 @@ func (s *DbUtils) NewClient(c *Client) error {
 	if c.MaxTunnelNum < 0 {
 		c.MaxTunnelNum = 0
 	}
-	if c.Flow != nil && c.Flow.FlowLimit < 0 {
+	if c.Flow == nil {
+		c.Flow = new(Flow)
+	} else if c.Flow.FlowLimit < 0 {
 		c.Flow.FlowLimit = 0
 	}
 	var isNotSet bool
 	if c.WebUserName != "" && !s.VerifyUserName(c.WebUserName, c.Id) {
 		return errors.New("web login username duplicate, please reset")
 	}
+	if c.Id <= 0 {
+		c.Id = int(s.JsonDb.GetClientId())
+	} else {
+		for {
+			cur := atomic.LoadInt32(&s.JsonDb.ClientIncreaseId)
+			if int32(c.Id) <= cur || atomic.CompareAndSwapInt32(&s.JsonDb.ClientIncreaseId, cur, int32(c.Id)) {
+				break
+			}
+		}
+	}
 reset:
 	if c.VerifyKey == "" || isNotSet {
 		isNotSet = true
 		c.VerifyKey = crypt.GetRandomString(16)
+	}
+	if !s.VerifyVkey(c.VerifyKey, c.Id) {
+		if isNotSet {
+			goto reset
+		}
+		return errors.New("Vkey duplicate, please reset")
 	}
 	if c.RateLimit == 0 {
 		c.Rate = rate.NewRate(int64(2 << 23))
@@ -311,18 +362,6 @@ reset:
 		c.Rate = rate.NewRate(int64(c.RateLimit * 1024))
 	}
 	c.Rate.Start()
-	if !s.VerifyVkey(c.VerifyKey, c.Id) {
-		if isNotSet {
-			goto reset
-		}
-		return errors.New("Vkey duplicate, please reset")
-	}
-	if c.Id == 0 {
-		c.Id = int(s.JsonDb.GetClientId())
-	}
-	if c.Flow == nil {
-		c.Flow = new(Flow)
-	}
 	s.JsonDb.Clients.Store(c.Id, c)
 	s.JsonDb.StoreClientsToJsonFile()
 	return nil
@@ -371,11 +410,23 @@ func (s *DbUtils) VerifyUserName(username string, id int) (res bool) {
 }
 
 func (s *DbUtils) UpdateClient(t *Client) error {
-	s.JsonDb.Clients.Store(t.Id, t)
+	if t == nil {
+		return errors.New("nil client")
+	}
+	if t.RateLimit < 0 {
+		t.RateLimit = 0
+	}
 	if t.RateLimit == 0 {
+		t.Lock()
+		oldRate := t.Rate
 		t.Rate = rate.NewRate(int64(2 << 23))
 		t.Rate.Start()
+		t.Unlock()
+		if oldRate != nil {
+			oldRate.Stop()
+		}
 	}
+	s.JsonDb.Clients.Store(t.Id, t)
 	return nil
 }
 
@@ -433,32 +484,52 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 	host = common.GetIpByAddr(host)
 	s.JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		if v.IsClose {
+		v.RLock()
+		isClose := v.IsClose
+		scheme := v.Scheme
+		pattern := v.Host
+		v.RUnlock()
+		if isClose {
 			return true
 		}
-		//Remove http(s) http(s)://a.proxy.com
-		//*.proxy.com *.a.proxy.com  Do some pan-parsing
-		if v.Scheme != "all" && v.Scheme != r.URL.Scheme {
+		if scheme != "all" && scheme != r.URL.Scheme {
 			return true
 		}
-		if MatchHost(v.Host, host) {
+		if MatchHost(pattern, host) {
 			hosts = append(hosts, v)
 		}
 		return true
 	})
 
-	reqPath := r.RequestURI
+	reqPath := "/"
 	if r.URL != nil && r.URL.Path != "" {
-		reqPath = r.URL.RequestURI()
-	}
-	for _, v := range hosts {
-		//If not set, default matches all
-		if v.Location == "" {
-			v.Location = "/"
+		reqPath = path.Clean("/" + r.URL.Path)
+	} else if r.RequestURI != "" {
+		rawPath := r.RequestURI
+		if idx := strings.IndexByte(rawPath, '?'); idx >= 0 {
+			rawPath = rawPath[:idx]
 		}
-		if strings.HasPrefix(reqPath, v.Location) {
-			if h == nil || (len(v.Location) > len(h.Location)) {
+		reqPath = path.Clean("/" + rawPath)
+	}
+
+	bestLocLen := -1
+	bestExact := false
+	for _, v := range hosts {
+		v.RLock()
+		loc := v.Location
+		pattern := v.Host
+		vid := v.Id
+		v.RUnlock()
+		if loc == "" {
+			loc = "/"
+		}
+		if strings.HasPrefix(reqPath, loc) {
+			isExact := !strings.Contains(pattern, "*")
+			locLen := len(loc)
+			if h == nil || locLen > bestLocLen || (locLen == bestLocLen && isExact && !bestExact) || (locLen == bestLocLen && isExact == bestExact && vid < h.Id) {
 				h = v
+				bestLocLen = locLen
+				bestExact = isExact
 			}
 		}
 	}

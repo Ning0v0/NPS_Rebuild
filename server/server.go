@@ -74,6 +74,7 @@ func Shutdown() {
 		db.JsonDb.StoreTasksToJsonFile()
 		db.JsonDb.StoreClientsToJsonFile()
 	}
+	tool.StopSystemInfo()
 }
 
 // InitFromCsv initializes tasks from database files.
@@ -81,7 +82,6 @@ func InitFromCsv() {
 	if vkey := beego.AppConfig.DefaultString("public_vkey", ""); vkey != "" {
 		c := file.NewClient(vkey, true, true)
 		_ = file.GetDb().NewClient(c)
-		RunList.Store(c.Id, nil)
 	}
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		if value.(*file.Tunnel).Status {
@@ -99,7 +99,12 @@ func DealBridgeTask() {
 		case <-stopCh:
 			return
 		case t := <-Bridge.OpenTask:
-			_ = AddTask(t)
+			if err := AddTask(t); err != nil {
+				logs.Warn("start task id %d from bridge failed: %v", t.Id, err)
+				t.Lock()
+				t.Status = false
+				t.Unlock()
+			}
 		case t := <-Bridge.CloseTask:
 			_ = StopServer(t.Id)
 		case id := <-Bridge.CloseClient:
@@ -227,7 +232,9 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 // StopServer stops a running task server by ID.
 func StopServer(id int) error {
 	if v, ok := RunList.LoadAndDelete(id); ok {
-		if svr, ok := v.(proxy.Service); ok && svr != nil {
+		if v == nil {
+			logs.Info("stop secret/p2p server id %d", id)
+		} else if svr, ok := v.(proxy.Service); ok && svr != nil {
 			if err := svr.Close(); err != nil {
 				return err
 			}
@@ -238,7 +245,9 @@ func StopServer(id int) error {
 		if t, err := file.GetDb().GetTask(id); err != nil {
 			return err
 		} else {
+			t.Lock()
 			t.Status = false
+			t.Unlock()
 			_ = file.GetDb().UpdateTask(t)
 		}
 		return nil
@@ -475,19 +484,35 @@ func sampleNetIORates() (sendRate, recvRate uint64) {
 	return cachedSendRate, cachedRecvRate
 }
 
+func emptySysSnapshot() map[string]interface{} {
+	return map[string]interface{}{
+		"time":        "",
+		"load1":       0,
+		"load5":       0,
+		"load15":      0,
+		"cpu":         0,
+		"virtual_mem": 0,
+		"swap_mem":    0,
+		"tcp":         0,
+		"udp":         0,
+		"io_recv":     0,
+		"io_send":     0,
+	}
+}
+
 func GetDashboardData() map[string]interface{} {
 	data := make(map[string]interface{})
 	data["version"] = version.VERSION
 	data["hostCount"] = common.GeSynctMapLen(&file.GetDb().JsonDb.Hosts)
-	data["clientCount"] = common.GeSynctMapLen(&file.GetDb().JsonDb.Clients)
-	if beego.AppConfig.DefaultString("public_vkey", "") != "" {
-		data["clientCount"] = data["clientCount"].(int) - 1
-	}
 	dealClientData()
 	c := 0
+	clientTotal := 0
 	var in, out int64
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*file.Client)
+		if !v.NoDisplay {
+			clientTotal++
+		}
 		v.RLock()
 		connected := v.IsConnect
 		v.RUnlock()
@@ -501,6 +526,7 @@ func GetDashboardData() map[string]interface{} {
 		}
 		return true
 	})
+	data["clientCount"] = clientTotal
 	data["clientOnlineCount"] = c
 	data["inletFlowCount"] = int(in)
 	data["exportFlowCount"] = int(out)
@@ -532,7 +558,11 @@ func GetDashboardData() map[string]interface{} {
 	data["bridgeType"] = beego.AppConfig.DefaultString("bridge_type", "")
 	data["httpProxyPort"] = beego.AppConfig.DefaultString("http_proxy_port", "")
 	data["httpsProxyPort"] = beego.AppConfig.DefaultString("https_proxy_port", "")
-	data["ipLimit"] = beego.AppConfig.DefaultString("ip_limit", "")
+	ipLimit := beego.AppConfig.DefaultString("ip_limit", "")
+	if ipLimit == "" {
+		ipLimit = "false"
+	}
+	data["ipLimit"] = ipLimit
 	data["flowStoreInterval"] = beego.AppConfig.DefaultString("flow_store_interval", "")
 	data["serverIp"] = beego.AppConfig.DefaultString("p2p_ip", "")
 	data["p2pPort"] = beego.AppConfig.DefaultString("p2p_port", "")
@@ -580,6 +610,10 @@ func GetDashboardData() map[string]interface{} {
 		for i := 0; i <= 9; i++ {
 			data["sys"+strconv.Itoa(i+1)] = snapshots[i*fg]
 		}
+	} else {
+		for i := 0; i <= 9; i++ {
+			data["sys"+strconv.Itoa(i+1)] = emptySysSnapshot()
+		}
 	}
 	return data
 }
@@ -595,8 +629,18 @@ func GetUserDashboardData(clientID int) map[string]interface{} {
 	data["cpu"] = float64(0)
 	data["swap_mem"] = float64(0)
 	data["virtual_mem"] = float64(0)
+	data["tcp"] = int64(0)
+	data["udp"] = int64(0)
 	data["io_send"] = uint64(0)
 	data["io_recv"] = uint64(0)
+	data["ipLimit"] = "false"
+	data["flowStoreInterval"] = ""
+	data["serverIp"] = ""
+	data["p2pPort"] = ""
+	data["logLevel"] = ""
+	for i := 1; i <= 10; i++ {
+		data["sys"+strconv.Itoa(i)] = emptySysSnapshot()
+	}
 
 	var in, out int64
 	if c, err := file.GetDb().GetClient(clientID); err == nil && c != nil {

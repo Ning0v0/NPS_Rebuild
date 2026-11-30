@@ -35,7 +35,7 @@
 </div>
 
 <script>
-    name = '{{.name}}:'.replace(/\s*/g,"")
+    var name = '{{.name}}:'.replace(/\s*/g,"")
     $('#langtag').attr('langtag','page-list' + name.replace(/:.*/,"")).next().text(name.split(":")[1])
 
     /*bootstrap table*/
@@ -69,24 +69,28 @@
         onLoadSuccess:function (data) {$('body').setLang ('.detail-view');},
         onPostBody: function (data) { if ($(this)[0].locale != undefined ) $('body').setLang ('#table'); },
         detailFormatter: function (index, row, element) {
-            tmp = '<b langtag="word-exportflow"></b>: ' + changeunit(row.Flow.ExportFlow) + '&emsp;'
-                    + '<b langtag="word-inletflow"></b>: ' + changeunit(row.Flow.InletFlow) + '&emsp;'
-                    + '<b langtag="word-crypt"></b>: ' + escapeHtml(row.Client.Cnf.Crypt) + '&emsp;'
-                    + '<b langtag="word-compress"></b>: ' + escapeHtml(row.Client.Cnf.Compress) + '&emsp;'
-                    + '<b langtag="word-basicusername"></b>: ' + escapeHtml(row.Client.Cnf.U) + '&emsp;'
-                    + '<b langtag="word-basicpassword"></b>: ' + escapeHtml(row.Client.Cnf.P) + '&emsp;'
+            var flow = row.Flow || {};
+            var client = row.Client || {};
+            var cnf = client.Cnf || {};
+            var target = row.Target || {};
+            var tmp = '<b langtag="word-exportflow"></b>: ' + changeunit(flow.ExportFlow || 0) + '&emsp;'
+                    + '<b langtag="word-inletflow"></b>: ' + changeunit(flow.InletFlow || 0) + '&emsp;'
+                    + '<b langtag="word-crypt"></b>: ' + escapeHtml(!!cnf.Crypt) + '&emsp;'
+                    + '<b langtag="word-compress"></b>: ' + escapeHtml(!!cnf.Compress) + '&emsp;'
+                    + '<b langtag="word-basicusername"></b>: ' + escapeHtml(cnf.U) + '&emsp;'
+                    + '<b langtag="word-basicpassword"></b>: ' + escapeHtml(cnf.P) + '&emsp;'
             if (row.Mode == "p2p") {
                 return tmp + "<br/><br>"
-                        + '<b langtag="word-commandaccessp2p"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(row.Client.VerifyKey)
-                        + " -type=" + escapeHtml({{.bridgeType}}) + " -password=" + escapeHtml(row.Password) + " -target=" + escapeHtml(row.Target.TargetStr) + "</code>" + "<br/><br>"
-                        + '<b langtag="word-commandaccessp2ps"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(row.Client.VerifyKey)
+                        + '<b langtag="word-commandaccessp2p"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(client.VerifyKey)
+                        + " -type=" + escapeHtml({{.bridgeType}}) + " -password=" + escapeHtml(row.Password) + " -target=" + escapeHtml(target.TargetStr) + "</code>" + "<br/><br>"
+                        + '<b langtag="word-commandaccessp2ps"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(client.VerifyKey)
                         + " -type=" + escapeHtml({{.bridgeType}}) + " -password=" + escapeHtml(row.Password) + " -local_type=p2ps" + "</code>" + "<br/><br>"
-                        + '<b langtag="word-commandaccessp2pt"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(row.Client.VerifyKey)
+                        + '<b langtag="word-commandaccessp2pt"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(client.VerifyKey)
                         + " -type=" + escapeHtml({{.bridgeType}}) + " -password=" + escapeHtml(row.Password) + " -local_type=p2pt" + "</code>"
 
             }
             if (row.Mode == "secret") {
-                return tmp + "<br/><br>" + '<b langtag="word-commandaccess"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(row.Client.VerifyKey)
+                return tmp + "<br/><br>" + '<b langtag="word-commandaccess"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(client.VerifyKey)
                         + " -type=" + escapeHtml({{.bridgeType}}) + " -password=" + escapeHtml(row.Password) + " -local_type=secret" + "</code>"
             }
             return tmp
@@ -105,7 +109,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    return row.Client.Id
+                    return row.Client ? parseInt(row.Client.Id, 10) : ''
                 }
             },
             {
@@ -135,7 +139,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    return escapeHtml(row.Target.TargetStr)
+                    return escapeHtml(row.Target ? row.Target.TargetStr : '')
                 }
             },
             {
@@ -179,7 +183,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    if (row.Client.IsConnect) {
+                    if (row.Client && row.Client.IsConnect) {
                         return '<span class="badge badge-primary" langtag="word-online"></span>'
                     } else {
                         return '<span class="badge badge-badge" langtag="word-offline"></span>'

@@ -88,4 +88,42 @@ func TestGetTunnelDealClientDataAndDashboard(t *testing.T) {
 	if got, _ := db.GetTask(99); got.Status {
 		t.Fatal("expected task Status to remain false when StartTask fails")
 	}
+
+	// Verify InitFromCsv with public_vkey does NOT hijack Task ID 1 in RunList
+	tmp2 := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmp2, "conf"), 0755)
+	conf2 := filepath.Join(tmp2, "conf", "nps.conf")
+	_ = os.WriteFile(conf2, []byte("appname = nps\nrunmode = dev\npublic_vkey = pubtest123\n"), 0600)
+	_ = beego.LoadAppConfig("ini", conf2)
+	RunList.Range(func(k, _ interface{}) bool {
+		RunList.Delete(k)
+		return true
+	})
+	db2 := file.InitDbForTest(tmp2)
+	stoppedT1 := &file.Tunnel{
+		Id:     1,
+		Port:   0,
+		Mode:   "secret",
+		Password: "secret-task-1",
+		Status: false,
+		Client: c,
+		Target: &file.Target{TargetStr: "127.0.0.1:80"},
+	}
+	_ = db2.NewTask(stoppedT1)
+	InitFromCsv()
+	defer func() {
+		db2.JsonDb.Clients.Range(func(k, v interface{}) bool {
+			_ = db2.DelClient(k.(int))
+			return true
+		})
+	}()
+	if _, occupied := RunList.Load(1); occupied {
+		t.Fatal("InitFromCsv wrongly stored public_vkey client ID 1 into RunList, blocking stopped Task #1")
+	}
+	if err := StartTask(1); err != nil {
+		t.Fatalf("StartTask(1) failed after InitFromCsv: %v", err)
+	}
+	if err := StopServer(1); err != nil {
+		t.Fatalf("StopServer(1) for secret task failed: %v", err)
+	}
 }

@@ -29,6 +29,7 @@ type UdpModeServer struct {
 	sessionCount atomic.Int32
 	mu           sync.Mutex
 	listener     *net.UDPConn
+	closed       bool
 }
 
 func NewUdpModeServer(bridge NetBridge, task *file.Tunnel) *UdpModeServer {
@@ -48,6 +49,11 @@ func (s *UdpModeServer) Start() error {
 		return err
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = l.Close()
+		return nil
+	}
 	s.listener = l
 	s.mu.Unlock()
 	for {
@@ -143,6 +149,7 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 
 func (s *UdpModeServer) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	l := s.listener
 	s.mu.Unlock()
 	s.addrMap.Range(func(key, value interface{}) bool {

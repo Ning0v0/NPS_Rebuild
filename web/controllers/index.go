@@ -96,7 +96,7 @@ func (s *IndexController) Host() {
 
 func (s *IndexController) All() {
 	s.Data["menu"] = "client"
-	clientId := s.getEscapeString("client_id")
+	clientId := s.GetString("client_id")
 	if !s.isAdmin() {
 		if cid, ok := s.currentClientIDVal(); ok {
 			clientId = strconv.Itoa(cid)
@@ -109,24 +109,24 @@ func (s *IndexController) All() {
 
 func (s *IndexController) GetTunnel() {
 	start, length := s.getAjaxParams()
-	taskType := s.getEscapeString("type")
+	taskType := s.GetString("type")
 	clientId := s.getIntNoErr("client_id")
 	if !s.isAdmin() {
 		clientId, _ = s.currentClientIDVal()
 	}
-	list, cnt := server.GetTunnel(start, length, taskType, clientId, s.getEscapeString("search"))
+	list, cnt := server.GetTunnel(start, length, taskType, clientId, s.GetString("search"))
 	s.ajaxTable(list, cnt, cnt, nil)
 }
 
 func (s *IndexController) Add() {
 	if s.Ctx.Request.Method == "GET" {
-		s.Data["type"] = s.getEscapeString("type")
-		s.Data["client_id"] = s.getEscapeString("client_id")
+		s.Data["type"] = s.GetString("type")
+		s.Data["client_id"] = s.GetString("client_id")
 		s.setInfo("add tunnel")
 		s.display()
 		return
 	}
-	mode := s.getEscapeString("type")
+	mode := s.GetString("type")
 	if !isAllowedTunnelMode(mode) {
 		s.ajaxErr("invalid tunnel mode")
 		return
@@ -140,7 +140,7 @@ func (s *IndexController) Add() {
 	localProxy := allowLocalProxy && s.getBoolNoErr("local_proxy")
 	serverIP := ""
 	if allowMultiIP {
-		serverIP = s.getEscapeString("server_ip")
+		serverIP = s.GetString("server_ip")
 	}
 
 	t := &file.Tunnel{
@@ -150,7 +150,7 @@ func (s *IndexController) Add() {
 		Target:    &file.Target{TargetStr: s.GetString("target"), LocalProxy: localProxy},
 		Id:        int(file.GetDb().JsonDb.GetTaskId()),
 		Status:    true,
-		Remark:    s.getEscapeString("remark"),
+		Remark:    s.GetString("remark"),
 		Password:  s.GetString("password"),
 		LocalPath: s.GetString("local_path"),
 		StripPre:  s.GetString("strip_pre"),
@@ -223,7 +223,7 @@ func (s *IndexController) Edit() {
 		s.ajaxErr("tunnel not found")
 		return
 	}
-	newMode := s.getEscapeString("type")
+	newMode := s.GetString("type")
 	if !isAllowedTunnelMode(newMode) {
 		s.ajaxErr("invalid tunnel mode")
 		return
@@ -268,7 +268,7 @@ func (s *IndexController) Edit() {
 	t.Client = client
 	t.Port = newPort
 	if allowMultiIP {
-		t.ServerIp = s.getEscapeString("server_ip")
+		t.ServerIp = s.GetString("server_ip")
 	}
 	t.Mode = newMode
 	t.Target = &file.Target{
@@ -279,7 +279,7 @@ func (s *IndexController) Edit() {
 	t.Id = id
 	t.LocalPath = s.GetString("local_path")
 	t.StripPre = s.GetString("strip_pre")
-	t.Remark = s.getEscapeString("remark")
+	t.Remark = s.GetString("remark")
 	t.Status = wasRunning
 	t.Unlock()
 
@@ -326,7 +326,7 @@ func (s *IndexController) Start() {
 
 func (s *IndexController) HostList() {
 	if s.Ctx.Request.Method == "GET" {
-		s.Data["client_id"] = s.getEscapeString("client_id")
+		s.Data["client_id"] = s.GetString("client_id")
 		s.Data["menu"] = "host"
 		s.setInfo("host list")
 		s.display("index/hlist")
@@ -337,7 +337,7 @@ func (s *IndexController) HostList() {
 	if !s.isAdmin() {
 		clientId, _ = s.currentClientIDVal()
 	}
-	list, cnt := file.GetDb().GetHost(start, length, clientId, s.getEscapeString("search"))
+	list, cnt := file.GetDb().GetHost(start, length, clientId, s.GetString("search"))
 	s.ajaxTable(list, cnt, cnt, nil)
 }
 
@@ -372,13 +372,13 @@ func (s *IndexController) DelHost() {
 
 func (s *IndexController) AddHost() {
 	if s.Ctx.Request.Method == "GET" {
-		s.Data["client_id"] = s.getEscapeString("client_id")
+		s.Data["client_id"] = s.GetString("client_id")
 		s.Data["menu"] = "host"
 		s.setInfo("add host")
 		s.display("index/hadd")
 		return
 	}
-	hostPattern := strings.TrimSpace(s.getEscapeString("host"))
+	hostPattern := strings.TrimSpace(s.GetString("host"))
 	if !file.IsValidHostPattern(hostPattern) {
 		s.ajaxErr("invalid host pattern")
 		return
@@ -404,10 +404,10 @@ func (s *IndexController) AddHost() {
 		Target:       &file.Target{TargetStr: s.GetString("target"), LocalProxy: allowLocalProxy && s.getBoolNoErr("local_proxy")},
 		HeaderChange: s.GetString("header"),
 		HostChange:   s.GetString("hostchange"),
-		Remark:       s.getEscapeString("remark"),
+		Remark:       s.GetString("remark"),
 		Location:     s.GetString("location"),
 		Flow:         &file.Flow{},
-		Scheme:       s.getEscapeString("scheme"),
+		Scheme:       s.GetString("scheme"),
 		KeyFilePath:  keyFilePath,
 		CertFilePath: certFilePath,
 	}
@@ -456,12 +456,12 @@ func (s *IndexController) EditHost() {
 		}
 		clientId = cid
 	}
-	newHost := strings.TrimSpace(s.getEscapeString("host"))
+	newHost := strings.TrimSpace(s.GetString("host"))
 	newLocation := s.GetString("location")
 	if newLocation == "" {
 		newLocation = "/"
 	}
-	newScheme := s.getEscapeString("scheme")
+	newScheme := s.GetString("scheme")
 	if !file.IsValidHostPattern(newHost) {
 		s.ajaxErr("invalid host pattern")
 		return
@@ -495,7 +495,7 @@ func (s *IndexController) EditHost() {
 	}
 	h.HeaderChange = s.GetString("header")
 	h.HostChange = s.GetString("hostchange")
-	h.Remark = s.getEscapeString("remark")
+	h.Remark = s.GetString("remark")
 	h.Location = newLocation
 	h.Scheme = newScheme
 	if s.isAdmin() {

@@ -32,6 +32,7 @@
                             </select>
                         </div>
                     </div>
+                {{if eq true .isAdmin}}
                 {{if eq false .https_just_proxy}}
                     <div class="form-group" id="cert_file">
                         <label class="control-label font-bold" langtag="word-httpscert"></label>
@@ -45,6 +46,7 @@
                             <input class="form-control" type="text" name="key_file_path" placeholder="" langtag="info-unrestricted">
                         </div>
                     </div>
+                {{end}}
                 {{end}}
                     <div class="form-group">
                         <label class="control-label font-bold" langtag="word-urlroute"></label>

@@ -3,7 +3,6 @@ package controllers
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"html"
 	"net/http"
 	"strconv"
 	"strings"
@@ -267,10 +266,6 @@ func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
-}
-
-func (s *BaseController) getEscapeString(key string) string {
-	return html.EscapeString(s.GetString(key))
 }
 
 func (s *BaseController) getIntNoErr(key string, def ...int) int {

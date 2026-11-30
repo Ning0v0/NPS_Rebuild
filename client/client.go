@@ -102,6 +102,7 @@ retry:
 
 //handle main connection
 func (s *TRPClient) handleMain() {
+	defer s.Close()
 	s.mu.Lock()
 	sig := s.signal
 	s.mu.Unlock()
@@ -122,8 +123,11 @@ func (s *TRPClient) handleMain() {
 				return
 			} else if pwd, err := sig.GetShortLenContent(); err == nil {
 				var localAddr string
-				//The local port remains unchanged for a certain period of time
-				if v, ok := s.p2pAddr[crypt.Md5(string(pwd)+strconv.Itoa(int(time.Now().Unix()/100)))]; !ok {
+				key := crypt.Md5(string(pwd) + strconv.Itoa(int(time.Now().Unix()/100)))
+				s.mu.Lock()
+				v, ok := s.p2pAddr[key]
+				s.mu.Unlock()
+				if !ok {
 					tmpConn, err := common.GetLocalUdpAddr()
 					if err != nil {
 						logs.Error(err)
@@ -137,7 +141,6 @@ func (s *TRPClient) handleMain() {
 			}
 		}
 	}
-	s.Close()
 }
 
 func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
@@ -189,6 +192,7 @@ func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
 
 //pmux tunnel
 func (s *TRPClient) newChan() {
+	defer s.Close()
 	tunnel, err := NewConn(s.bridgeConnType, s.vKey, s.svrAddr, common.WORK_CHAN, s.proxyUrl)
 	if err != nil {
 		logs.Error("connect to ", s.svrAddr, "error:", err)
@@ -202,7 +206,6 @@ func (s *TRPClient) newChan() {
 		src, err := mux.Accept()
 		if err != nil {
 			logs.Warn(err)
-			s.Close()
 			break
 		}
 		go s.handleChan(src)

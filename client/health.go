@@ -63,6 +63,9 @@ func session(healths []*file.Health, h *sheap.IntHeap) {
 	for {
 		if h.Len() == 0 {
 			logs.Error("health check error: no active targets")
+			healthMu.Lock()
+			isStart = false
+			healthMu.Unlock()
 			return
 		}
 		nextTs := heap.Pop(h).(int64)

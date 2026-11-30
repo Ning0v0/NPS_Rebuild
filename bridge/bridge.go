@@ -156,7 +156,7 @@ func NewTunnel(tunnelPort int, tunnelType string, ipVerify bool, runList *sync.M
 		tunnelType:     tunnelType,
 		OpenTask:       make(chan *file.Tunnel, 64),
 		CloseTask:      make(chan *file.Tunnel, 64),
-		CloseClient:    make(chan int, 64),
+		CloseClient:    make(chan int, 512),
 		SecretChan:     make(chan *conn.Secret, 64),
 		ipVerify:       ipVerify,
 		runList:        runList,
@@ -213,50 +213,31 @@ func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn) {
 	for {
 		if info, status, err := c.GetHealthInfo(); err != nil {
 			break
-		} else if !status { //the status is true , return target to the targetArr
+		} else if !status {
 			file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 				v := value.(*file.Tunnel)
-				if v.Client.Id == id && v.Mode == "tcp" && strings.Contains(v.Target.TargetStr, info) {
+				if v.Client != nil && v.Client.Id == id && v.Mode == "tcp" && v.Target != nil && v.Target.HasTarget(info) {
 					v.Lock()
-					if v.Target.TargetArr == nil || (len(v.Target.TargetArr) == 0 && len(v.HealthRemoveArr) == 0) {
-						v.Target.TargetArr = common.TrimArr(strings.Split(v.Target.TargetStr, "\n"))
-					}
-					v.Target.TargetArr = common.RemoveArrVal(v.Target.TargetArr, info)
-					if v.HealthRemoveArr == nil {
-						v.HealthRemoveArr = make([]string, 0)
-					}
-					if !common.IsArrContains(v.HealthRemoveArr, info) {
-						v.HealthRemoveArr = append(v.HealthRemoveArr, info)
-					}
+					v.HealthRemoveArr, _ = v.Target.RemoveHealthTarget(info, v.HealthRemoveArr)
 					v.Unlock()
 				}
 				return true
 			})
 			file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 				v := value.(*file.Host)
-				if v.Client.Id == id && strings.Contains(v.Target.TargetStr, info) {
+				if v.Client != nil && v.Client.Id == id && v.Target != nil && v.Target.HasTarget(info) {
 					v.Lock()
-					if v.Target.TargetArr == nil || (len(v.Target.TargetArr) == 0 && len(v.HealthRemoveArr) == 0) {
-						v.Target.TargetArr = common.TrimArr(strings.Split(v.Target.TargetStr, "\n"))
-					}
-					v.Target.TargetArr = common.RemoveArrVal(v.Target.TargetArr, info)
-					if v.HealthRemoveArr == nil {
-						v.HealthRemoveArr = make([]string, 0)
-					}
-					if !common.IsArrContains(v.HealthRemoveArr, info) {
-						v.HealthRemoveArr = append(v.HealthRemoveArr, info)
-					}
+					v.HealthRemoveArr, _ = v.Target.RemoveHealthTarget(info, v.HealthRemoveArr)
 					v.Unlock()
 				}
 				return true
 			})
-		} else { //the status is false,remove target from the targetArr
+		} else {
 			file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 				v := value.(*file.Tunnel)
-				if v.Client.Id == id && v.Mode == "tcp" && common.IsArrContains(v.HealthRemoveArr, info) && !common.IsArrContains(v.Target.TargetArr, info) {
+				if v.Client != nil && v.Client.Id == id && v.Mode == "tcp" && v.Target != nil {
 					v.Lock()
-					v.Target.TargetArr = append(v.Target.TargetArr, info)
-					v.HealthRemoveArr = common.RemoveArrVal(v.HealthRemoveArr, info)
+					v.HealthRemoveArr, _ = v.Target.RestoreHealthTarget(info, v.HealthRemoveArr)
 					v.Unlock()
 				}
 				return true
@@ -264,10 +245,9 @@ func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn) {
 
 			file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 				v := value.(*file.Host)
-				if v.Client.Id == id && common.IsArrContains(v.HealthRemoveArr, info) && !common.IsArrContains(v.Target.TargetArr, info) {
+				if v.Client != nil && v.Client.Id == id && v.Target != nil {
 					v.Lock()
-					v.Target.TargetArr = append(v.Target.TargetArr, info)
-					v.HealthRemoveArr = common.RemoveArrVal(v.HealthRemoveArr, info)
+					v.HealthRemoveArr, _ = v.Target.RestoreHealthTarget(info, v.HealthRemoveArr)
 					v.Unlock()
 				}
 				return true
@@ -351,7 +331,10 @@ func (s *Bridge) DelClient(id int) {
 			select {
 			case s.CloseClient <- c.Id:
 			case <-s.stopCh:
-			default:
+			case <-time.After(100 * time.Millisecond):
+				if c.NoStore {
+					_ = file.GetDb().DelClient(c.Id)
+				}
 			}
 		}
 	}
@@ -589,7 +572,10 @@ func (s *Bridge) ping() {
 	}
 }
 
-const maxConfigSessionItems = 100
+const (
+	maxConfigSessionItems = 100
+	maxConfigClients      = 5000
+)
 
 var allowedConfigTunnelModes = map[string]bool{
 	"tcp":       true,
@@ -656,18 +642,28 @@ loop:
 				_ = c.WriteAddFail()
 				break loop
 			}
+			if common.GeSynctMapLen(&file.GetDb().JsonDb.Clients) >= maxConfigClients {
+				fail = true
+				_ = c.WriteAddFail()
+				break loop
+			}
 			var err error
 			if client, err = c.GetConfigInfo(); err != nil {
 				fail = true
 				_ = c.WriteAddFail()
 				break loop
 			}
-			if client.WebUserName != "" && (client.WebUserName == adminUser || client.WebUserName == "user") {
+			if client.WebUserName != "" && (len(client.WebUserName) > 64 || client.WebUserName == adminUser || client.WebUserName == "user" || strings.TrimSpace(client.WebUserName) == "") {
 				fail = true
 				_ = c.WriteAddFail()
 				break loop
 			}
 			if client.WebPassword != "" {
+				if len(client.WebPassword) > 72 {
+					fail = true
+					_ = c.WriteAddFail()
+					break loop
+				}
 				hashed, hashErr := crypt.HashPassword(client.WebPassword)
 				if hashErr != nil {
 					fail = true

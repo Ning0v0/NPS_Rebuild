@@ -25,6 +25,7 @@ type TunnelModeServer struct {
 	process  process
 	mu       sync.Mutex
 	listener net.Listener
+	closed   bool
 }
 
 //tcp|http|host
@@ -43,6 +44,11 @@ func (s *TunnelModeServer) Start() error {
 		return err
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = l.Close()
+		return nil
+	}
 	s.listener = l
 	s.mu.Unlock()
 	conn.Accept(l, func(c net.Conn) {
@@ -61,6 +67,7 @@ func (s *TunnelModeServer) Start() error {
 //close
 func (s *TunnelModeServer) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	l := s.listener
 	s.mu.Unlock()
 	if l != nil {

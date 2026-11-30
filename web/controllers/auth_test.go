@@ -784,4 +784,30 @@ web_password = adminpass
 	if gotTask.Password != "new&secret'key" {
 		t.Fatalf("secret password with '&' was corrupted: %q", gotTask.Password)
 	}
+
+	// 4. Login & Register pages must load popper.min.js for Bootstrap 4 dropdowns,
+	//    and Remark containing '&' must not double-escape on edit page.
+	loginPage := doReq(http.MethodGet, "/login/index", nil, nil, nil)
+	if !strings.Contains(loginPage.Body.String(), "popper.min.js") {
+		t.Fatal("login page missing popper.min.js required by Bootstrap 4 language dropdown")
+	}
+	regPage := doReq(http.MethodGet, "/login/register", nil, nil, nil)
+	if !strings.Contains(regPage.Body.String(), "popper.min.js") {
+		t.Fatal("register page missing popper.min.js required by Bootstrap 4 language dropdown")
+	}
+	_ = doReq(http.MethodPost, "/client/edit", url.Values{
+		"id":     {strconv.Itoa(addedClient.Id)},
+		"remark": {"Ops & Dev <Team>"},
+	}, cookies, csrf)
+	if cGot, _ := file.GetDb().GetClient(addedClient.Id); cGot.Remark != "Ops & Dev <Team>" {
+		t.Fatalf("expected raw remark stored without pre-escaping, got %q", cGot.Remark)
+	}
+	editPage := doReq(http.MethodGet, "/client/edit?id="+strconv.Itoa(addedClient.Id), nil, cookies, nil)
+	if strings.Contains(editPage.Body.String(), "&amp;amp;") {
+		t.Fatalf("detected double-escaped HTML entity in client edit view")
+	}
+	dashPage := doReq(http.MethodGet, "/index/index", nil, cookies, nil)
+	if strings.Contains(dashPage.Body.String(), `langtag="word-"`) {
+		t.Fatalf("dashboard rendered broken empty langtag word-")
+	}
 }

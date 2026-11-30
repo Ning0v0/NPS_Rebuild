@@ -34,6 +34,7 @@
                             </select>
                         </div>
                     </div>
+                {{if eq true .isAdmin}}
                 {{if eq false .https_just_proxy}}
                     <div class="form-group" id="cert_file">
                         <label class="control-label font-bold" langtag="word-httpscert"></label>
@@ -47,6 +48,7 @@
                             <input value="{{.h.KeyFilePath}}" class="form-control" type="text" name="key_file_path" placeholder="" langtag="info-unrestricted">
                         </div>
                     </div>
+                {{end}}
                 {{end}}
                     <div class="form-group">
                         <label class="control-label font-bold" langtag="word-urlroute"></label>
@@ -102,16 +104,17 @@
 </div>
 
 <script>
+    function toggleCertFields() {
+        if ($("#scheme_select").val() == "all" || $("#scheme_select").val() == "https") {
+            $("#cert_file").css("display", "block")
+            $("#key_file").css("display", "block")
+        } else {
+            $("#cert_file").css("display", "none")
+            $("#key_file").css("display", "none")
+        }
+    }
     $(function () {
-        $("#scheme_select").on("change", function () {
-            if ($("#scheme_select").val() == "all" || $("#scheme_select").val() == "https") {
-                $("#cert_file").css("display", "block")
-                $("#key_file").css("display", "block")
-            } else {
-                $("#cert_file").css("display", "none")
-                $("#key_file").css("display", "none")
-            }
-        })
+        toggleCertFields()
+        $("#scheme_select").on("change", toggleCertFields)
     })
-
 </script>

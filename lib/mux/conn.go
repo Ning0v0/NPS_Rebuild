@@ -278,6 +278,9 @@ func (Self *receiveWindow) Write(buf []byte, l uint16, part bool, id int32) (err
 	if Self.closeOp.Load() {
 		return errors.New("conn.receiveWindow: write on closed window")
 	}
+	if Self.bufQueue.Len()+uint32(l) > maximumWindowSize+4*maximumSegmentSize {
+		return errors.New("conn.receiveWindow: stream buffer limit exceeded")
+	}
 	element, err := newListElement(buf, l, part)
 	if err != nil {
 		return
@@ -436,6 +439,7 @@ func (Self *receiveWindow) release() {
 
 type sendWindow struct {
 	window
+	writeMu   sync.Mutex
 	buf       []byte
 	setSizeCh chan struct{}
 	timeoutMu sync.Mutex
@@ -617,6 +621,8 @@ func (Self *sendWindow) waitReceiveWindow() (err error) {
 }
 
 func (Self *sendWindow) WriteFull(buf []byte, id int32) (n int, err error) {
+	Self.writeMu.Lock()
+	defer Self.writeMu.Unlock()
 	Self.SetSendBuf(buf) // set the buf to send window
 	var bufSeg []byte
 	var part bool

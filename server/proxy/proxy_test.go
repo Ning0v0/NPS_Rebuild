@@ -410,7 +410,7 @@ func TestUDPModeServerConcurrentWriteNoRaceAndCloseCleansSessions(t *testing.T) 
 	task := &file.Tunnel{
 		Id:     5,
 		Mode:   "udp",
-		Client: &file.Client{Id: 5, Cnf: &file.Config{Compress: true}, Flow: &file.Flow{}},
+		Client: &file.Client{Id: 5, Status: true, Cnf: &file.Config{Compress: true}, Flow: &file.Flow{}},
 		Flow:   &file.Flow{},
 		Target: &file.Target{TargetStr: "127.0.0.1:9999"},
 	}
@@ -428,4 +428,62 @@ func TestUDPModeServerConcurrentWriteNoRaceAndCloseCleansSessions(t *testing.T) 
 	time.Sleep(50 * time.Millisecond)
 	_ = srv.Close()
 	wg.Wait()
+}
+
+func TestDisabledClientBlockedAndReverseProxyRewriteHeaders(t *testing.T) {
+	bs := NewBaseServer(nil, nil)
+	disabledCli := &file.Client{Id: 9, Status: false, Flow: &file.Flow{}}
+	if err := bs.CheckFlowAndConnNum(disabledCli); err == nil {
+		t.Fatal("expected CheckFlowAndConnNum to reject disabled client")
+	}
+
+	// Verify TunnelModeServer.Close before Start prevents binding a leaked listener
+	probe, _ := net.Listen("tcp", "127.0.0.1:0")
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	tms := NewTunnelModeServer(ProcessTunnel, dialBridge{}, &file.Tunnel{Port: port, ServerIp: "127.0.0.1"})
+	_ = tms.Close()
+	if err := tms.Start(); err != nil {
+		t.Fatalf("Start on pre-closed TunnelModeServer returned error: %v", err)
+	}
+
+	// Verify ReverseProxy with addOrigin=true appends RemoteAddr once (not duplicated)
+	// and addOrigin=false does not force-inject X-Forwarded-For.
+	var gotXFF string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotXFF = r.Header.Get("X-Forwarded-For")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+	backendAddr := strings.TrimPrefix(backend.URL, "http://")
+
+	db := file.InitDbForTest(t.TempDir())
+	cli := &file.Client{Id: 12, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewHost(&file.Host{
+		Id:       12,
+		Host:     "xff.test",
+		Scheme:   "all",
+		Location: "/",
+		Client:   cli,
+		Flow:     &file.Flow{},
+		Target:   &file.Target{TargetStr: backendAddr},
+	})
+
+	hsNoOrigin := NewHttp(nil, nil, 0, 0, false, 0, false)
+	hsNoOrigin.bridge = dialBridge{}
+	req1 := httptest.NewRequest(http.MethodGet, "http://xff.test/", nil)
+	req1.RemoteAddr = "198.51.100.10:4444"
+	hsNoOrigin.handleProxyRequest(httptest.NewRecorder(), req1, "http")
+	if gotXFF != "" {
+		t.Fatalf("expected empty X-Forwarded-For when addOrigin=false, got %q", gotXFF)
+	}
+
+	hsOrigin := NewHttp(nil, nil, 0, 0, false, 0, true)
+	hsOrigin.bridge = dialBridge{}
+	req2 := httptest.NewRequest(http.MethodGet, "http://xff.test/", nil)
+	req2.RemoteAddr = "198.51.100.10:4444"
+	hsOrigin.handleProxyRequest(httptest.NewRecorder(), req2, "http")
+	if gotXFF != "198.51.100.10" {
+		t.Fatalf("expected single X-Forwarded-For IP when addOrigin=true, got %q", gotXFF)
+	}
 }

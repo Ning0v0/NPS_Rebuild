@@ -47,6 +47,7 @@ type httpServer struct {
 	cache         *cache.Cache
 	cacheLen      int
 	mu            sync.Mutex
+	closed        bool
 }
 
 func NewHttp(bridge *bridge.Bridge, c *file.Tunnel, httpPort, httpsPort int, useCache bool, cacheLen int, addOrigin bool) *httpServer {
@@ -76,12 +77,23 @@ func (s *httpServer) Start() error {
 	if s.httpPort > 0 {
 		srv := s.NewServer(s.httpPort, "http")
 		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil
+		}
 		s.httpServer = srv
 		s.mu.Unlock()
 		go func() {
 			l, err := connection.GetHttpListener()
 			if err != nil {
 				logs.Error("start http listener error:", err)
+				return
+			}
+			s.mu.Lock()
+			isClosed := s.closed
+			s.mu.Unlock()
+			if isClosed {
+				_ = l.Close()
 				return
 			}
 			if err = srv.Serve(l); err != nil && err != http.ErrServerClosed {
@@ -100,6 +112,11 @@ func (s *httpServer) Start() error {
 			hs.addOrigin = s.addOrigin
 			hs.errorContent = s.errorContent
 			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				_ = l.Close()
+				return
+			}
 			s.httpsListener = l
 			s.httpsServer = hs
 			s.mu.Unlock()
@@ -113,6 +130,7 @@ func (s *httpServer) Start() error {
 
 func (s *httpServer) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	httpSrv := s.httpServer
 	httpsSrv := s.httpsServer
 	httpsL := s.httpsListener
@@ -280,12 +298,15 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 	rp := &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1, // stream SSE/chunked responses immediately
-		Director: func(req *http.Request) {
-			req.URL.Scheme = targetURL.Scheme
-			req.URL.Host = targetURL.Host
-			common.ChangeHostAndHeader(req, host.HostChange, host.HeaderChange, r.RemoteAddr, s.addOrigin)
-			if _, ok := req.Header["User-Agent"]; !ok {
-				req.Header.Set("User-Agent", "")
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(targetURL)
+			pr.Out.Host = pr.In.Host
+			if prior, ok := pr.In.Header["X-Forwarded-For"]; ok {
+				pr.Out.Header["X-Forwarded-For"] = append([]string(nil), prior...)
+			}
+			common.ChangeHostAndHeader(pr.Out, host.HostChange, host.HeaderChange, pr.In.RemoteAddr, s.addOrigin)
+			if _, ok := pr.Out.Header["User-Agent"]; !ok {
+				pr.Out.Header.Set("User-Agent", "")
 			}
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {

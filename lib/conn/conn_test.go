@@ -125,3 +125,19 @@ func TestSetReadDeadlineBySecondWorksOnGenericNetConn(t *testing.T) {
 		t.Fatalf("deadline took too long: %v", time.Since(start))
 	}
 }
+
+func TestGetHostRejectsEmptyHost(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	go func() {
+		_, _ = c1.Write([]byte("GET /admin HTTP/1.0\r\n\r\n"))
+	}()
+
+	nc := NewConn(c2)
+	_, addr, _, err, _ := nc.GetHost()
+	if err == nil {
+		t.Fatalf("expected error for HTTP request missing Host header, got addr=%q", addr)
+	}
+}

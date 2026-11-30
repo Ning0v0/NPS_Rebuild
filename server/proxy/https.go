@@ -36,6 +36,7 @@ type HttpsServer struct {
 	listener  net.Listener
 	tlsSrvMu  sync.Mutex
 	tlsSrv    *http.Server
+	closed    bool
 	certCache sync.Map // map[string]cachedCert
 }
 
@@ -107,18 +108,23 @@ func (https *HttpsServer) Start() error {
 		MinVersion:     tls.VersionTLS12,
 		GetCertificate: https.getCertificate,
 	}
-	srv := https.NewServer(0, "https")
-	srv.TLSConfig = tlsConf
+	tlsSrv := https.NewServer(0, "https")
+	tlsSrv.TLSConfig = tlsConf
 	https.tlsSrvMu.Lock()
-	https.tlsSrv = srv
+	if https.closed {
+		https.tlsSrvMu.Unlock()
+		return nil
+	}
+	https.tlsSrv = tlsSrv
 	https.tlsSrvMu.Unlock()
 
-	return srv.Serve(tls.NewListener(https.listener, tlsConf))
+	return tlsSrv.Serve(tls.NewListener(https.listener, tlsConf))
 }
 
 // Close shuts down the HTTPS listener and TLS server cleanly.
 func (https *HttpsServer) Close() error {
 	https.tlsSrvMu.Lock()
+	https.closed = true
 	srv := https.tlsSrv
 	https.tlsSrvMu.Unlock()
 	if srv != nil {

@@ -353,3 +353,93 @@ func TestConfigModeMultiPortSocks5NoPanicAndTenantStatusIsolation(t *testing.T) 
 		}
 	}
 }
+
+func TestConfigModeNewConfCannotOverwriteClientIdOrNilCnfPanic(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+
+	victim := &file.Client{
+		Id:        1,
+		VerifyKey: "victim-original-vkey",
+		Status:    true,
+		Remark:    "victim",
+		Cnf:       &file.Config{Crypt: true},
+		Flow:      &file.Flow{},
+	}
+	if err := file.GetDb().NewClient(victim); err != nil {
+		t.Fatalf("NewClient victim: %v", err)
+	}
+	defer func() { _ = file.GetDb().DelClient(victim.Id) }()
+
+	// Attacker connects as public client (isPub=true) and tries to overwrite Id=1, inject custom VerifyKey, and omit Cnf
+	sPipe, cPipe := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(sPipe), true, nil)
+		close(done)
+	}()
+
+	// Send raw NEW_CONF JSON with attacker-supplied Id=1, VerifyKey="evil", and no Cnf
+	rawJSON := []byte(`{"Id":1,"VerifyKey":"evilkey","Remark":"hijacked","RateLimit":-10,"MaxConn":-5}`)
+	_, _ = cPipe.Write([]byte(common.NEW_CONF))
+	lenBytes, _ := conn.GetLenBytes(rawJSON)
+	_, _ = cPipe.Write(lenBytes)
+
+	cc := conn.NewConn(cPipe)
+	if !cc.GetAddStatus() {
+		t.Fatal("expected NEW_CONF to create a new isolated client")
+	}
+	newVkey, err := cc.GetShortContent(16)
+	if err != nil {
+		t.Fatalf("read assigned 16-byte vkey: %v", err)
+	}
+	_ = cPipe.Close()
+	<-done
+
+	if string(newVkey) == "evilkey" || string(newVkey) == "victim-original-vkey" {
+		t.Fatalf("server accepted attacker-supplied VerifyKey %q", string(newVkey))
+	}
+	stillVictim, err := file.GetDb().GetClient(1)
+	if err != nil || stillVictim.VerifyKey != "victim-original-vkey" || stillVictim.Remark != "victim" {
+		t.Fatalf("victim client Id=1 was overwritten: %+v (%v)", stillVictim, err)
+	}
+	createdID, err := file.GetDb().GetIdByVerifyKey(crypt.Md5(string(newVkey)), "127.0.0.1:1234")
+	if err != nil || createdID == 1 {
+		t.Fatalf("expected fresh isolated client ID != 1, got %d (%v)", createdID, err)
+	}
+	createdCli, _ := file.GetDb().GetClient(createdID)
+	defer func() { _ = file.GetDb().DelClient(createdID) }()
+	if createdCli.Cnf == nil || createdCli.RateLimit != 0 || createdCli.MaxConn != 0 {
+		t.Fatalf("expected non-nil Cnf and clamped quotas on created client: %+v", createdCli)
+	}
+
+	// Verify Target health check helper under concurrent GetRandomTarget has no race and does exact line matching
+	tun := &file.Tunnel{
+		Id:     77,
+		Mode:   "tcp",
+		Client: victim,
+		Target: &file.Target{TargetStr: "127.0.0.1:80\n127.0.0.1:8080"},
+		Flow:   &file.Flow{},
+	}
+	_ = file.GetDb().NewTask(tun)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			tun.Lock()
+			tun.HealthRemoveArr, _ = tun.Target.RemoveHealthTarget("127.0.0.1:80", tun.HealthRemoveArr)
+			tun.HealthRemoveArr, _ = tun.Target.RestoreHealthTarget("127.0.0.1:80", tun.HealthRemoveArr)
+			tun.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_, _ = tun.Target.GetRandomTarget()
+		}
+	}()
+	wg.Wait()
+	if tun.Target.HasTarget("127.0.0.1:8") {
+		t.Fatal("HasTarget matched partial prefix 127.0.0.1:8 instead of exact target line")
+	}
+}

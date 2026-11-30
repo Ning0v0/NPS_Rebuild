@@ -463,13 +463,18 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 			logs.Trace("Remotely Address %s Reply Packet Successfully Received", addr.String())
 			return addr.String(), nil
 		case common.WORK_P2P_CONNECT:
+			peerAddr := addr
 			go func() {
 				for i := 20; i > 0; i-- {
-					logs.Trace("try send receive success packet to target %s", addr.String())
-					if _, err = localConn.WriteTo([]byte(common.WORK_P2P_SUCCESS), addr); err != nil {
+					logs.Trace("try send receive success packet to target %s", peerAddr.String())
+					if _, wErr := localConn.WriteTo([]byte(common.WORK_P2P_SUCCESS), peerAddr); wErr != nil {
 						return
 					}
-					time.Sleep(time.Second)
+					select {
+					case <-doneCh:
+						return
+					case <-time.After(time.Second):
+					}
 				}
 			}()
 		default:
@@ -538,6 +543,15 @@ func getAddrInterval(addr1, addr2, addr3 string) (int, error) {
 func getRandomPortArr(min, max int) []int {
 	if min > max {
 		min, max = max, min
+	}
+	if min < 1 {
+		min = 1
+	}
+	if max > 65535 {
+		max = 65535
+	}
+	if min > max {
+		return nil
 	}
 	addrAddr := make([]int, max-min+1)
 	for i := min; i <= max; i++ {

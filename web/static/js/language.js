@@ -71,7 +71,7 @@
 				languages['default'] = languages['content']['default'];
 				languages['navigator'] = (getCookie ('lang') || navigator.language || navigator.browserLanguage);
 				for(var key in languages['menu']){
-					$('#languagemenu').next().append('<li lang="' + key + '"><a><img src="' + window.nps.web_base_url + '/static/img/flag/' + key + '.png"> ' + languages['menu'][key] +'</a></li>');
+					$('#languagemenu').next().append('<li lang="' + escapeHtml(key) + '"><a class="dropdown-item"><img src="' + escapeHtml(window.nps.web_base_url) + '/static/img/flag/' + escapeHtml(key) + '.png"> ' + escapeHtml(languages['menu'][key]) +'</a></li>');
 					if ( key == languages['navigator'] ) languages['current'] = key;
 				}
 				$('#languagemenu').attr('lang',(languages['current'] || languages['default']));
@@ -116,9 +116,10 @@
 			setchartlang(languages['content']['charts'],chartdatas);
 			for(var key in chartdatas){
 				if ($('#'+key).length == 0) continue;
-				if($.type(chartdatas[key]) == 'object')
-				charts[key] = echarts.init(document.getElementById(key));
-				charts[key].setOption(chartdatas[key], true);
+				if($.type(chartdatas[key]) == 'object') {
+					charts[key] = echarts.getInstanceByDom(document.getElementById(key)) || echarts.init(document.getElementById(key));
+					charts[key].setOption(chartdatas[key], true);
+				}
 			}
 		}
 	}
@@ -152,9 +153,12 @@ function submitform(action, url, postdata) {
         case 'start':
         case 'stop':
         case 'delete':
-            var langobj = languages['content']['confirm'][action];
-            action = (langobj[languages['current']] || langobj[languages['default']] || 'Are you sure you want to ' + action + ' it?');
-            if (! confirm(action)) return;
+            var confirmMsg = 'Are you sure you want to ' + action + ' it?';
+            if (languages['content'] && languages['content']['confirm'] && languages['content']['confirm'][action]) {
+                var langobj = languages['content']['confirm'][action];
+                confirmMsg = (langobj[languages['current']] || langobj[languages['default']] || confirmMsg);
+            }
+            if (! confirm(confirmMsg)) return;
             postsubmit = true;
         case 'add':
         case 'edit':
@@ -167,6 +171,10 @@ function submitform(action, url, postdata) {
                     if (res.status) {
                         if (postsubmit) {document.location.reload();}else{history.back(-1);}
                     }
+                },
+                error: function (xhr) {
+                    var msg = (xhr.responseJSON && xhr.responseJSON.msg) ? xhr.responseJSON.msg : (xhr.statusText || 'Request failed');
+                    alert(langreply(msg));
                 }
             });
     }

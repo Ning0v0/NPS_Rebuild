@@ -17,7 +17,6 @@
                 </div>
             <div class="content">
             {{if eq true .isAdmin}}
-
                 <div class="table-responsive">
                     <div id="toolbar">
                         <a href="{{.web_base_url}}/client/add" class="btn btn-primary dim">
@@ -25,8 +24,8 @@
                     </div>
                     <table id="taskList_table" class="table-striped table-hover" data-mobile-responsive="true"></table>
                 </div>
-            </div>
             {{end}}
+            </div>
                 <div class="ibox-content">
 
                     <table id="table"></table>
@@ -59,17 +58,19 @@
         onExpandRow: function () {$('body').setLang ('.detail-view');},
         onPostBody: function (data) { if ($(this)[0].locale != undefined ) $('body').setLang ('#table'); },
         detailFormatter: function (index, row, element) {
+            var flow = row.Flow || {};
+            var cnf = row.Cnf || {};
             return '<b langtag="word-maxconnections"></b>: ' + escapeHtml(row.MaxConn) + '&emsp;'
                 + '<b langtag="word-curconnections"></b>: ' + escapeHtml(row.NowConn) + '&emsp;'
-                + '<b langtag="word-flowlimit"></b>: ' + escapeHtml(row.Flow.FlowLimit) + 'm&emsp;'
+                + '<b langtag="word-flowlimit"></b>: ' + escapeHtml(flow.FlowLimit || 0) + 'm&emsp;'
                 + '<b langtag="word-ratelimit"></b>: ' + escapeHtml(row.RateLimit) + 'kb/s&emsp;'
                 + '<b langtag="word-maxtunnels"></b>: ' + escapeHtml(row.MaxTunnelNum) + '&emsp;<br/><br/>'
                 + '<b langtag="word-webusername"></b>: ' + escapeHtml(row.WebUserName) + '&emsp;'
-                + '<b langtag="word-basicusername"></b>: ' + escapeHtml(row.Cnf.U) + '&emsp;'
-                + '<b langtag="word-basicpassword"></b>: ' + escapeHtml(row.Cnf.P) + '&emsp;<br/><br/>'
-                + '<b langtag="word-crypt"></b>: <span langtag="word-' + escapeHtml(row.Cnf.Crypt) + '"></span>&emsp;'
-                + '<b langtag="word-compress"></b>: <span langtag="word-' + escapeHtml(row.Cnf.Compress) + '"></span>&emsp;'
-                + '<b langtag="word-connectbyconfig"></b>: <span langtag="word-' + escapeHtml(row.ConfigConnAllow) + '"></span>&emsp;<br/><br/>'
+                + '<b langtag="word-basicusername"></b>: ' + escapeHtml(cnf.U) + '&emsp;'
+                + '<b langtag="word-basicpassword"></b>: ' + escapeHtml(cnf.P) + '&emsp;<br/><br/>'
+                + '<b langtag="word-crypt"></b>: <span langtag="word-' + escapeHtml(!!cnf.Crypt) + '"></span>&emsp;'
+                + '<b langtag="word-compress"></b>: <span langtag="word-' + escapeHtml(!!cnf.Compress) + '"></span>&emsp;'
+                + '<b langtag="word-connectbyconfig"></b>: <span langtag="word-' + escapeHtml(!!row.ConfigConnAllow) + '"></span>&emsp;<br/><br/>'
                 + '<b langtag="word-commandclient"></b>: ' + "<code>./npc{{.win}} -server={{.ip}}:{{.p}} -vkey=" + escapeHtml(row.VerifyKey) + " -type=" + escapeHtml({{.bridgeType}}) + "</code>"
         },
         //表格的列
@@ -118,7 +119,7 @@
                 visible: true,//false表示不显示
                 sortable: true,//启用排序
                 formatter: function (value, row, index) {
-                    return changeunit(row.Flow.InletFlow)
+                    return changeunit(row.Flow ? row.Flow.InletFlow : 0)
                 }
             },
             {
@@ -128,7 +129,7 @@
                 visible: true,//false表示不显示
                 sortable: true,//启用排序
                 formatter: function (value, row, index) {
-                    return changeunit(row.Flow.ExportFlow)
+                    return changeunit(row.Flow ? row.Flow.ExportFlow : 0)
                 }
             },
             {
@@ -137,7 +138,7 @@
                 halign: 'center',
                 visible: true,//false表示不显示
                 formatter: function (value, row, index) {
-                    return changeunit(row.Rate.NowRate) + "/S"
+                    return changeunit(row.Rate ? row.Rate.NowRate : 0) + "/S"
                 }
             },
             {

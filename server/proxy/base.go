@@ -72,6 +72,15 @@ func (s *BaseServer) auth(r *http.Request, c *conn.Conn, u, p string) error {
 
 //check flow limit of the client ,and decrease the allow num of client
 func (s *BaseServer) CheckFlowAndConnNum(client *file.Client) error {
+	if client == nil {
+		return errors.New("client not found")
+	}
+	client.RLock()
+	enabled := client.Status
+	client.RUnlock()
+	if !enabled {
+		return errors.New("client is disabled")
+	}
 	if client.Flow != nil && client.Flow.FlowLimit > 0 {
 		in, out := client.Flow.Snapshot()
 		if (client.Flow.FlowLimit << 20) < (in + out) {

@@ -49,6 +49,7 @@ type Sock5ModeServer struct {
 	BaseServer
 	mu       sync.Mutex
 	listener net.Listener
+	closed   bool
 }
 
 func readSocksAddr(c net.Conn) (string, uint16, error) {
@@ -418,6 +419,11 @@ func (s *Sock5ModeServer) Start() error {
 		return err
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = l.Close()
+		return nil
+	}
 	s.listener = l
 	s.mu.Unlock()
 	conn.Accept(l, func(c net.Conn) {
@@ -444,6 +450,7 @@ func NewSock5ModeServer(bridge NetBridge, task *file.Tunnel) *Sock5ModeServer {
 // close
 func (s *Sock5ModeServer) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	l := s.listener
 	s.mu.Unlock()
 	if l != nil {

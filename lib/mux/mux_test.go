@@ -178,3 +178,53 @@ func TestZeroLengthPingFrameDoesNotCloseMuxAndGetIdWraparound(t *testing.T) {
 		t.Fatalf("expected positive stream id after wraparound, got %d", id)
 	}
 }
+
+func TestMuxRejectsEmptyDataFrameAndSupportsConcurrentWrite(t *testing.T) {
+	c1, c2 := net.Pipe()
+	mSrv := NewMux(c1, "tcp", 60)
+	mCli := NewMux(c2, "tcp", 60)
+	defer mSrv.Close()
+	defer mCli.Close()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if sc, err := mSrv.Accept(); err == nil {
+			accepted <- sc
+		}
+	}()
+
+	cc, err := mCli.NewConn()
+	if err != nil {
+		t.Fatalf("NewConn: %v", err)
+	}
+	defer cc.Close()
+	sc := <-accepted
+	defer sc.Close()
+
+	// Calling newMsg directly with a zero-length muxNewMsg must NOT push an empty element into receiveWindow
+	mc := sc.(*conn)
+	zeroPack := &muxPackager{flag: muxNewMsg, id: mc.connId}
+	if err := mSrv.newMsg(mc, zeroPack); err != nil {
+		t.Fatalf("unexpected error ignoring empty frame: %v", err)
+	}
+	if qLen := mc.receiveWindow.bufQueue.Len(); qLen != 0 {
+		t.Fatalf("expected queue length 0, got %d", qLen)
+	}
+
+	// Concurrent writes on the same mux.conn must be race-free
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = cc.Write([]byte("chunk-data-12345678"))
+		}()
+	}
+	expected := 8 * len("chunk-data-12345678")
+	got := make([]byte, expected)
+	_ = sc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(sc, got); err != nil {
+		t.Fatalf("ReadFull after concurrent writes: %v", err)
+	}
+	wg.Wait()
+}

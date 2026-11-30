@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -113,6 +114,7 @@ func main() {
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		logs.Info("received shutdown signal, stopping npc...")
+		stopActiveClient()
 		client.CloseLocalServer()
 		return
 	}
@@ -196,6 +198,8 @@ func (p *npc) Start(s service.Service) error {
 }
 func (p *npc) Stop(s service.Service) error {
 	close(p.exit)
+	stopActiveClient()
+	client.CloseLocalServer()
 	if service.Interactive() {
 		os.Exit(0)
 	}
@@ -217,6 +221,26 @@ func (p *npc) run() error {
 		logs.Warning("stop...")
 	}
 	return nil
+}
+
+var (
+	activeCliMu sync.Mutex
+	activeCli   *client.TRPClient
+	cliStopCh   = make(chan struct{})
+	cliStopOnce sync.Once
+)
+
+func stopActiveClient() {
+	cliStopOnce.Do(func() {
+		close(cliStopCh)
+	})
+	activeCliMu.Lock()
+	c := activeCli
+	activeCli = nil
+	activeCliMu.Unlock()
+	if c != nil {
+		c.Close()
+	}
 }
 
 func run() {
@@ -255,9 +279,22 @@ func run() {
 	if *verifyKey != "" && *serverAddr != "" && *configPath == "" {
 		go func() {
 			for {
-				client.NewRPClient(*serverAddr, *verifyKey, *connType, *proxyUrl, nil, *disconnectTime).Start()
+				select {
+				case <-cliStopCh:
+					return
+				default:
+				}
+				c := client.NewRPClient(*serverAddr, *verifyKey, *connType, *proxyUrl, nil, *disconnectTime)
+				activeCliMu.Lock()
+				activeCli = c
+				activeCliMu.Unlock()
+				c.Start()
 				logs.Info("Client closed! It will be reconnected in five seconds")
-				time.Sleep(time.Second * 5)
+				select {
+				case <-cliStopCh:
+					return
+				case <-time.After(time.Second * 5):
+				}
 			}
 		}()
 	} else {

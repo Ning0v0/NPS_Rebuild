@@ -154,15 +154,30 @@ func (s *JsonDb) StoreClientsToJsonFile() {
 }
 
 func (s *JsonDb) GetClientId() int32 {
-	return atomic.AddInt32(&s.ClientIncreaseId, 1)
+	for {
+		id := atomic.AddInt32(&s.ClientIncreaseId, 1)
+		if _, exists := s.Clients.Load(int(id)); !exists {
+			return id
+		}
+	}
 }
 
 func (s *JsonDb) GetTaskId() int32 {
-	return atomic.AddInt32(&s.TaskIncreaseId, 1)
+	for {
+		id := atomic.AddInt32(&s.TaskIncreaseId, 1)
+		if _, exists := s.Tasks.Load(int(id)); !exists {
+			return id
+		}
+	}
 }
 
 func (s *JsonDb) GetHostId() int32 {
-	return atomic.AddInt32(&s.HostIncreaseId, 1)
+	for {
+		id := atomic.AddInt32(&s.HostIncreaseId, 1)
+		if _, exists := s.Hosts.Load(int(id)); !exists {
+			return id
+		}
+	}
 }
 
 // loadSyncMapFromFile supports both modern standard JSON arrays ([...]) and legacy
