@@ -8,6 +8,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/install"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"github.com/beego/beego/v2/core/logs"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -57,13 +59,22 @@ func main() {
 	if *logPath == "" {
 		*logPath = common.GetNpcLogPath()
 	}
-	if common.IsWindows() {
-		*logPath = strings.Replace(*logPath, "\\", "\\\\", -1)
-	}
+	levelInt, _ := strconv.Atoi(*logLevel)
 	if *debug {
-		logs.SetLogger(logs.AdapterConsole, `{"level":`+*logLevel+`,"color":true}`)
+		cfgBytes, _ := json.Marshal(map[string]interface{}{
+			"level": levelInt,
+			"color": true,
+		})
+		_ = logs.SetLogger(logs.AdapterConsole, string(cfgBytes))
 	} else {
-		logs.SetLogger(logs.AdapterFile, `{"level":`+*logLevel+`,"filename":"`+*logPath+`","daily":false,"maxlines":100000,"color":true}`)
+		cfgBytes, _ := json.Marshal(map[string]interface{}{
+			"level":    levelInt,
+			"filename": *logPath,
+			"daily":    false,
+			"maxlines": 100000,
+			"color":    true,
+		})
+		_ = logs.SetLogger(logs.AdapterFile, string(cfgBytes))
 	}
 
 	// init service
@@ -197,7 +208,7 @@ func (p *npc) run() error {
 			const size = 64 << 10
 			buf := make([]byte, size)
 			buf = buf[:runtime.Stack(buf, false)]
-			logs.Warning("npc: panic serving %v: %v\n%s", err, string(buf))
+			logs.Warning("npc: panic serving %v\n%s", err, string(buf))
 		}
 	}()
 	run()

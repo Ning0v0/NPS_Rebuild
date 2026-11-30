@@ -179,18 +179,28 @@ func (pMux *PortMux) Close() error {
 	return nil
 }
 
+func (pMux *PortMux) listenAddr() net.Addr {
+	pMux.mu.Lock()
+	l := pMux.Listener
+	pMux.mu.Unlock()
+	if l == nil {
+		return nil
+	}
+	return l.Addr()
+}
+
 func (pMux *PortMux) GetClientListener() net.Listener {
-	return NewPortListener(pMux.clientConn, pMux.doneCh, pMux.Listener.Addr())
+	return NewPortListener(pMux.clientConn, pMux.doneCh, pMux.listenAddr())
 }
 
 func (pMux *PortMux) GetHttpListener() net.Listener {
-	return NewPortListener(pMux.httpConn, pMux.doneCh, pMux.Listener.Addr())
+	return NewPortListener(pMux.httpConn, pMux.doneCh, pMux.listenAddr())
 }
 
 func (pMux *PortMux) GetHttpsListener() net.Listener {
-	return NewPortListener(pMux.httpsConn, pMux.doneCh, pMux.Listener.Addr())
+	return NewPortListener(pMux.httpsConn, pMux.doneCh, pMux.listenAddr())
 }
 
 func (pMux *PortMux) GetManagerListener() net.Listener {
-	return NewPortListener(pMux.managerConn, pMux.doneCh, pMux.Listener.Addr())
+	return NewPortListener(pMux.managerConn, pMux.doneCh, pMux.listenAddr())
 }

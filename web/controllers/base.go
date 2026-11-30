@@ -425,5 +425,8 @@ func (s *BaseController) checkUserAuth() {
 			s.abortForbidden("forbidden")
 			return
 		}
+	default:
+		s.abortForbidden("forbidden")
+		return
 	}
 }

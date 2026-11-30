@@ -11,6 +11,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
@@ -29,6 +30,8 @@ var (
 	flowSessionOnce sync.Once
 	stopMu          sync.Mutex
 	serverStopCh    = make(chan struct{})
+	p2pMu           sync.Mutex
+	p2pServers      []*proxy.P2PServer
 )
 
 func getServerStopCh() <-chan struct{} {
@@ -49,6 +52,15 @@ func Shutdown() {
 
 	if Bridge != nil {
 		_ = Bridge.Close()
+	}
+	p2pMu.Lock()
+	p2ps := p2pServers
+	p2pServers = nil
+	p2pMu.Unlock()
+	for _, srv := range p2ps {
+		if srv != nil {
+			_ = srv.Close()
+		}
 	}
 	RunList.Range(func(key, value interface{}) bool {
 		if svr, ok := value.(proxy.Service); ok && svr != nil {
@@ -99,9 +111,18 @@ func DealBridgeTask() {
 			}
 		case s := <-Bridge.SecretChan:
 			logs.Trace("New secret connection, addr", s.Conn.Conn.RemoteAddr())
-			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil {
+			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil && t.Client != nil {
 				if t.Status {
-					go proxy.NewBaseServer(Bridge, t).DealClient(s.Conn, t.Client, t.Target.TargetStr, nil, common.CONN_TCP, nil, t.Flow, t.Target.LocalProxy)
+					bs := proxy.NewBaseServer(Bridge, t)
+					if err := bs.CheckFlowAndConnNum(t.Client); err != nil {
+						logs.Warn("client id %d, task id %d, error %s, when secret connection", t.Client.Id, t.Id, err.Error())
+						_ = s.Conn.Close()
+						continue
+					}
+					go func(task *file.Tunnel, base *proxy.BaseServer, sc *conn.Conn) {
+						defer task.Client.AddConn()
+						_ = base.DealClient(sc, task.Client, task.Target.TargetStr, nil, common.CONN_TCP, nil, task.Flow, task.Target.LocalProxy)
+					}(t, bs, s.Conn)
 				} else {
 					_ = s.Conn.Close()
 					logs.Trace("This key %s cannot be processed,status is close", s.Password)
@@ -130,10 +151,18 @@ func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeD
 			logs.Error("start server bridge error", err)
 		}
 	}()
-	if p, err := beego.AppConfig.Int("p2p_port"); err == nil {
-		go proxy.NewP2PServer(p).Start()
-		go proxy.NewP2PServer(p + 1).Start()
-		go proxy.NewP2PServer(p + 2).Start()
+	if p, err := beego.AppConfig.Int("p2p_port"); err == nil && p > 0 {
+		for offset := 0; offset < 3; offset++ {
+			srv := proxy.NewP2PServer(p + offset)
+			p2pMu.Lock()
+			p2pServers = append(p2pServers, srv)
+			p2pMu.Unlock()
+			go func(ps *proxy.P2PServer) {
+				if err := ps.Start(); err != nil {
+					logs.Warn("p2p server stopped: %v", err)
+				}
+			}(srv)
+		}
 	}
 	go DealBridgeTask()
 	go dealClientFlow()
@@ -299,19 +328,17 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string) (
 			}
 			cnt++
 			if Bridge != nil {
-				if _, ok := Bridge.Client.Load(v.Client.Id); ok {
-					v.Client.IsConnect = true
-				} else {
-					v.Client.IsConnect = false
-				}
+				_, connected := Bridge.Client.Load(v.Client.Id)
+				v.Client.Lock()
+				v.Client.IsConnect = connected
+				v.Client.Unlock()
 			}
 			if start--; start < 0 {
 				if length--; length >= 0 {
-					if _, ok := RunList.Load(v.Id); ok {
-						v.RunStatus = true
-					} else {
-						v.RunStatus = false
-					}
+					_, running := RunList.Load(v.Id)
+					v.Lock()
+					v.RunStatus = running
+					v.Unlock()
 					list = append(list, v)
 				}
 			}
@@ -332,10 +359,15 @@ func dealClientData() {
 		v := value.(*file.Client)
 		if Bridge != nil {
 			if vv, ok := Bridge.Client.Load(v.Id); ok {
+				ver := vv.(*bridge.Client).GetVersion()
+				v.Lock()
 				v.IsConnect = true
-				v.Version = vv.(*bridge.Client).GetVersion()
+				v.Version = ver
+				v.Unlock()
 			} else {
+				v.Lock()
 				v.IsConnect = false
+				v.Unlock()
 			}
 		}
 		var totalIn, totalOut int64
@@ -456,7 +488,10 @@ func GetDashboardData() map[string]interface{} {
 	var in, out int64
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*file.Client)
-		if v.IsConnect {
+		v.RLock()
+		connected := v.IsConnect
+		v.RUnlock()
+		if connected {
 			c++
 		}
 		if v.Flow != nil {

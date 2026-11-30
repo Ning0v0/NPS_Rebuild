@@ -1,11 +1,14 @@
 package bridge
 
 import (
+	"encoding/binary"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
@@ -223,4 +226,130 @@ func TestConfigModeRejectsInternalModesAndPublicWildcards(t *testing.T) {
 	}
 	_ = c2.Close()
 	<-done2
+}
+
+func TestConfigModeMultiPortSocks5NoPanicAndTenantStatusIsolation(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+
+	c1 := &file.Client{
+		Id:              10,
+		VerifyKey:       "vkey-tenant-one-10",
+		Status:          true,
+		ConfigConnAllow: true,
+		Cnf:             &file.Config{},
+		Flow:            &file.Flow{},
+	}
+	c2 := &file.Client{
+		Id:              20,
+		VerifyKey:       "vkey-tenant-two-20",
+		Status:          true,
+		ConfigConnAllow: true,
+		Cnf:             &file.Config{},
+		Flow:            &file.Flow{},
+	}
+	_ = file.GetDb().NewClient(c1)
+	_ = file.GetDb().NewClient(c2)
+	defer c1.Rate.Stop()
+	defer c2.Rate.Stop()
+	_ = file.GetDb().NewHost(&file.Host{Id: 20, Host: "secret.tenant2.test", Remark: "SECRET_REMARK_T2", Client: c2, Target: &file.Target{}})
+
+	// Keep c1 live in Bridge.Client so we can also confirm failed config reload doesn't disconnect persistent c1
+	b.Client.Store(c1.Id, NewClient(nil, nil, nil, "0.27.11"))
+
+	// Allocate two guaranteed-free TCP ports so TestServerPort passes
+	l1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen 1: %v", err)
+	}
+	l2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = l1.Close()
+		t.Fatalf("listen 2: %v", err)
+	}
+	p1 := l1.Addr().(*net.TCPAddr).Port
+	p2 := l2.Addr().(*net.TCPAddr).Port
+	_ = l1.Close()
+	_ = l2.Close()
+
+	// 1. Multi-port socks5 with empty TargetStr used to panic with index out of range!
+	srvPipe, cliPipe := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(srvPipe), false, c1)
+		close(done)
+	}()
+	cc := conn.NewConn(cliPipe)
+	_, _ = cc.SendInfo(&file.Tunnel{
+		Mode:   "socks5",
+		Ports:  strconv.Itoa(p1) + "," + strconv.Itoa(p2),
+		Target: &file.Target{TargetStr: ""},
+	}, common.NEW_TASK)
+	if !cc.GetAddStatus() || !cc.GetAddStatus() {
+		t.Fatal("expected multi-port socks5 with empty target to succeed without panic")
+	}
+	_ = cliPipe.Close()
+	<-done
+
+	// 2. Non-pub tenant c1 requesting WORK_STATUS with c2's md5(vkey) must NOT receive c2's remarks
+	sStatus, cStatus := net.Pipe()
+	doneStatus := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(sStatus), false, c1)
+		close(doneStatus)
+	}()
+	_, _ = cStatus.Write([]byte(common.WORK_STATUS))
+	_, _ = cStatus.Write([]byte(crypt.Md5(c2.VerifyKey)))
+	buf := make([]byte, 64)
+	_ = cStatus.SetReadDeadline(time.Now().Add(time.Second))
+	n, _ := cStatus.Read(buf)
+	if n > 0 {
+		t.Fatalf("cross-tenant WORK_STATUS leaked %d bytes: %q", n, string(buf[:n]))
+	}
+	_ = cStatus.Close()
+	<-doneStatus
+
+	// 3. Failed NEW_TASK on occupied port must NOT leave ghost task or disconnect persistent c1
+	busy, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("listen busy: %v", err)
+	}
+	defer busy.Close()
+	busyPort := busy.Addr().(*net.TCPAddr).Port
+	beforeTasks := common.GeSynctMapLen(&file.GetDb().JsonDb.Tasks)
+
+	sBusy, cBusy := net.Pipe()
+	doneBusy := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(sBusy), false, c1)
+		close(doneBusy)
+	}()
+	ccBusy := conn.NewConn(cBusy)
+	_, _ = ccBusy.SendInfo(&file.Tunnel{Mode: "tcp", Ports: strconv.Itoa(busyPort), Target: &file.Target{TargetStr: "127.0.0.1:80"}}, common.NEW_TASK)
+	if ccBusy.GetAddStatus() {
+		t.Fatal("expected occupied port NEW_TASK to fail")
+	}
+	_ = cBusy.Close()
+	<-doneBusy
+	if afterTasks := common.GeSynctMapLen(&file.GetDb().JsonDb.Tasks); afterTasks != beforeTasks {
+		t.Fatalf("failed NEW_TASK left ghost task in DB: before=%d after=%d", beforeTasks, afterTasks)
+	}
+	if _, stillConnected := b.Client.Load(c1.Id); !stillConnected {
+		t.Fatal("failed config reload must not disconnect persistent non-pub client")
+	}
+
+	// 4. WORK_REGISTER bounds hours and closes connection
+	sReg, cReg := net.Pipe()
+	doneReg := make(chan struct{})
+	go func() {
+		b.register(conn.NewConn(sReg))
+		close(doneReg)
+	}()
+	_ = binary.Write(cReg, binary.LittleEndian, int32(99999999))
+	<-doneReg
+	_ = cReg.Close()
+	if expVal, ok := b.Register.Load(common.GetIpByAddr(sReg.RemoteAddr().String())); ok {
+		if time.Until(expVal.(time.Time)) > time.Duration(maxRegisterHours+1)*time.Hour {
+			t.Fatalf("register hour was not clamped to maxRegisterHours: %v", expVal)
+		}
+	}
 }

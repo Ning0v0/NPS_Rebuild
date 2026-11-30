@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"log"
 	"os"
@@ -8,7 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strings"
+	"strconv"
 	"sync"
 	"syscall"
 
@@ -55,9 +56,7 @@ func main() {
 	if logPath == "" {
 		logPath = common.GetLogPath()
 	}
-	if common.IsWindows() {
-		logPath = strings.Replace(logPath, "\\", "\\\\", -1)
-	}
+	levelInt, _ := strconv.Atoi(level)
 	// init service
 	options := make(service.KeyValue)
 	svcConfig := &service.Config{
@@ -68,9 +67,20 @@ func main() {
 	}
 	svcConfig.Arguments = append(svcConfig.Arguments, "service")
 	if len(os.Args) > 1 && os.Args[1] == "service" {
-		_ = logs.SetLogger(logs.AdapterFile, `{"level":`+level+`,"filename":"`+logPath+`","daily":false,"maxlines":100000,"color":true}`)
+		cfgBytes, _ := json.Marshal(map[string]interface{}{
+			"level":    levelInt,
+			"filename": logPath,
+			"daily":    false,
+			"maxlines": 100000,
+			"color":    true,
+		})
+		_ = logs.SetLogger(logs.AdapterFile, string(cfgBytes))
 	} else {
-		_ = logs.SetLogger(logs.AdapterConsole, `{"level":`+level+`,"color":true}`)
+		cfgBytes, _ := json.Marshal(map[string]interface{}{
+			"level": levelInt,
+			"color": true,
+		})
+		_ = logs.SetLogger(logs.AdapterConsole, string(cfgBytes))
 	}
 	if !common.IsWindows() {
 		svcConfig.Dependencies = []string{
@@ -183,7 +193,7 @@ func (p *nps) run() error {
 			const size = 64 << 10
 			buf := make([]byte, size)
 			buf = buf[:runtime.Stack(buf, false)]
-			logs.Warning("nps: panic serving %v: %v\n%s", err, string(buf))
+			logs.Warning("nps: panic serving %v\n%s", err, string(buf))
 		}
 	}()
 	run()

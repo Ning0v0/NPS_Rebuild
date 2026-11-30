@@ -1,7 +1,9 @@
 package install
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +19,6 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
-	"github.com/c4milo/unpackit"
 )
 
 // Keep it in sync with the template from service_sysv_linux.go file
@@ -156,6 +157,13 @@ type release struct {
 	TagName string `json:"tag_name"`
 }
 
+const (
+	maxReleaseAPIBytes     = 1 << 20   // 1 MB
+	maxReleaseArchiveBytes = 128 << 20 // 128 MB
+	maxExtractTotalBytes   = 256 << 20 // 256 MB
+	maxExtractFileBytes    = 128 << 20 // 128 MB
+)
+
 func downloadLatest(bin string) string {
 	apiClient := &http.Client{Timeout: 30 * time.Second}
 	respAPI, err := apiClient.Get("https://api.github.com/repos/Ning0v0/NPS_Rebuild/releases/latest")
@@ -166,9 +174,12 @@ func downloadLatest(bin string) string {
 	if respAPI.StatusCode != http.StatusOK {
 		log.Fatalf("unexpected GitHub API status: %s", respAPI.Status)
 	}
-	b, err := io.ReadAll(respAPI.Body)
+	b, err := io.ReadAll(io.LimitReader(respAPI.Body, maxReleaseAPIBytes+1))
 	if err != nil {
 		log.Fatal(err)
+	}
+	if len(b) > maxReleaseAPIBytes {
+		log.Fatal("release API response too large")
 	}
 	rl := new(release)
 	if err := json.Unmarshal(b, rl); err != nil {
@@ -191,9 +202,12 @@ func downloadLatest(bin string) string {
 	if resp.StatusCode != http.StatusOK {
 		log.Fatalf("unexpected download status: %s", resp.Status)
 	}
-	archiveBytes, err := io.ReadAll(resp.Body)
+	archiveBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseArchiveBytes+1))
 	if err != nil {
 		log.Fatal(err)
+	}
+	if len(archiveBytes) > maxReleaseArchiveBytes {
+		log.Fatal("release archive exceeds maximum allowed size")
 	}
 	if err := verifyReleaseChecksum(apiClient, version, filename, archiveBytes); err != nil {
 		log.Fatalf("release checksum verification failed: %v", err)
@@ -202,11 +216,84 @@ func downloadLatest(bin string) string {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := unpackit.Unpack(bytes.NewReader(archiveBytes), destDir); err != nil {
+	if err := extractTarGzSafely(bytes.NewReader(archiveBytes), destDir); err != nil {
 		_ = os.RemoveAll(destDir)
 		log.Fatal(err)
 	}
 	return destDir
+}
+
+// extractTarGzSafely unpacks a .tar.gz stream into destDir while blocking
+// tar-slip path traversal, symlinks/hardlinks, and decompression bombs.
+func extractTarGzSafely(r io.Reader, destDir string) error {
+	gzr, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	defer gzr.Close()
+
+	cleanDest := filepath.Clean(destDir)
+	tr := tar.NewReader(gzr)
+	var totalWritten int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Name == "" || hdr.Name == "." || hdr.Name == "./" {
+			continue
+		}
+		targetPath := filepath.Clean(filepath.Join(cleanDest, hdr.Name))
+		if targetPath != cleanDest && !strings.HasPrefix(targetPath, cleanDest+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe archive path detected: %s", hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(targetPath, 0755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size < 0 || hdr.Size > maxExtractFileBytes {
+				return fmt.Errorf("archive entry %s exceeds size limit", hdr.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+				return err
+			}
+			mode := os.FileMode(hdr.Mode) & 0755
+			if mode == 0 {
+				mode = 0644
+			}
+			f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			if err != nil {
+				return err
+			}
+			remaining := maxExtractTotalBytes - totalWritten
+			limit := int64(maxExtractFileBytes)
+			if remaining < limit {
+				limit = remaining
+			}
+			n, copyErr := io.Copy(f, io.LimitReader(tr, limit+1))
+			closeErr := f.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			if n > limit {
+				return fmt.Errorf("archive extraction exceeded maximum allowed size")
+			}
+			totalWritten += n
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("unsafe link entry rejected in archive: %s", hdr.Name)
+		default:
+			continue
+		}
+	}
+	return nil
 }
 
 func verifyReleaseChecksum(client *http.Client, version, filename string, data []byte) error {
@@ -216,16 +303,15 @@ func verifyReleaseChecksum(client *http.Client, version, filename string, data [
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		log.Println("warning: checksums.txt not found for release", version)
-		return nil
-	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected checksums.txt status: %s", resp.Status)
+		return fmt.Errorf("checksums.txt unavailable (status %s); refusing unverified update", resp.Status)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseAPIBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(body) > maxReleaseAPIBytes {
+		return errors.New("checksums.txt exceeds maximum size")
 	}
 	var expected string
 	for _, line := range strings.Split(string(body), "\n") {

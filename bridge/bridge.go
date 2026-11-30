@@ -23,12 +23,13 @@ import (
 )
 
 type Client struct {
-	mu        sync.Mutex
-	tunnel    *nps_mux.Mux
-	signal    *conn.Conn
-	file      *nps_mux.Mux
-	Version   string
-	retryTime int // incremented when ping fails; closed at 3
+	mu         sync.Mutex
+	sigWriteMu sync.Mutex
+	tunnel     *nps_mux.Mux
+	signal     *conn.Conn
+	file       *nps_mux.Mux
+	Version    string
+	retryTime  int // incremented when ping fails; closed at 3
 }
 
 func NewClient(t, f *nps_mux.Mux, s *conn.Conn, vs string) *Client {
@@ -407,14 +408,27 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		_ = binary.Write(c, binary.LittleEndian, isPub)
 		go s.getConfig(c, isPub, client)
 	case common.WORK_REGISTER:
+		if isPub {
+			_ = c.Close()
+			return
+		}
 		go s.register(c)
+		return
 	case common.WORK_SECRET:
 		if b, err := c.GetShortContent(32); err == nil {
-			s.SecretChan <- conn.NewSecret(string(b), c)
+			c.SetAlive(s.tunnelType)
+			select {
+			case s.SecretChan <- conn.NewSecret(string(b), c):
+			case <-s.stopCh:
+				_ = c.Close()
+			case <-time.After(5 * time.Second):
+				_ = c.Close()
+			}
 		} else {
 			logs.Error("secret error, failed to match the key successfully")
 			_ = c.Close()
 		}
+		return
 	case common.WORK_FILE:
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(nil, muxConn, nil, vs)); loaded {
@@ -428,9 +442,10 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			}
 		}
 	case common.WORK_P2P:
+		defer c.Close()
 		if b, err := c.GetShortContent(32); err != nil {
 			logs.Error("p2p error,", err.Error())
-		} else if t := file.GetDb().GetTaskByMd5Password(string(b)); t == nil || t.Client == nil {
+		} else if t := file.GetDb().GetTaskByMd5Password(string(b)); t == nil || t.Client == nil || !t.Status || t.Mode != "p2p" {
 			logs.Error("p2p error, failed to match the key successfully")
 		} else {
 			if v, ok := s.Client.Load(t.Client.Id); !ok {
@@ -443,23 +458,54 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 				if sig == nil {
 					return
 				}
-				_, _ = sig.Write([]byte(common.NEW_UDP_CONN))
 				svrAddr := net.JoinHostPort(beego.AppConfig.DefaultString("p2p_ip", ""), beego.AppConfig.DefaultString("p2p_port", ""))
+				cl.sigWriteMu.Lock()
+				_, _ = sig.Write([]byte(common.NEW_UDP_CONN))
 				_ = sig.WriteLenContent([]byte(svrAddr))
 				_ = sig.WriteLenContent(b)
+				cl.sigWriteMu.Unlock()
 				_ = c.WriteLenContent([]byte(svrAddr))
 			}
 		}
+		return
 	}
 	c.SetAlive(s.tunnelType)
 }
 
-//register ip
+const (
+	maxRegisteredIPs     = 10000
+	maxRegisterHours     = 8760 // 1 year
+	defaultRegisterHours = 2
+)
+
+// register ip
 func (s *Bridge) register(c *conn.Conn) {
+	defer c.Close()
+	c.SetReadDeadlineBySecond(10)
 	var hour int32
-	if err := binary.Read(c, binary.LittleEndian, &hour); err == nil {
-		s.Register.Store(common.GetIpByAddr(c.Conn.RemoteAddr().String()), time.Now().Add(time.Hour*time.Duration(hour)))
+	if err := binary.Read(c, binary.LittleEndian, &hour); err != nil {
+		return
 	}
+	if hour <= 0 {
+		hour = defaultRegisterHours
+	} else if hour > maxRegisterHours {
+		hour = maxRegisterHours
+	}
+	now := time.Now()
+	count := 0
+	s.Register.Range(func(k, v interface{}) bool {
+		if exp, ok := v.(time.Time); !ok || !exp.After(now) {
+			s.Register.Delete(k)
+			return true
+		}
+		count++
+		return true
+	})
+	ip := common.GetIpByAddr(c.Conn.RemoteAddr().String())
+	if _, exists := s.Register.Load(ip); !exists && count >= maxRegisteredIPs {
+		return
+	}
+	s.Register.Store(ip, now.Add(time.Hour*time.Duration(hour)))
 }
 
 func (s *Bridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (target net.Conn, err error) {
@@ -557,6 +603,11 @@ var allowedConfigTunnelModes = map[string]bool{
 
 // get config and add task from client config
 func (s *Bridge) getConfig(c *conn.Conn, isPub bool, client *file.Client) {
+	defer func() {
+		if r := recover(); r != nil {
+			logs.Error("bridge getConfig panic recovered: %v", r)
+		}
+	}()
 	var fail bool
 	var addedItems int
 	allowLocalProxy, _ := beego.AppConfig.Bool("allow_local_proxy")
@@ -577,6 +628,9 @@ loop:
 				var str string
 				id, err := file.GetDb().GetClientIdByVkey(string(b))
 				if err != nil {
+					break loop
+				}
+				if !isPub && client != nil && id != client.Id {
 					break loop
 				}
 				file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
@@ -737,10 +791,14 @@ loop:
 				} else {
 					tl.Remark = t.Remark + "_" + strconv.Itoa(tl.Port)
 					tl.Target = &file.Target{LocalProxy: t.Target.LocalProxy}
-					if t.TargetAddr != "" {
-						tl.Target.TargetStr = t.TargetAddr + ":" + strconv.Itoa(targets[i])
+					if i < len(targets) {
+						if t.TargetAddr != "" {
+							tl.Target.TargetStr = net.JoinHostPort(t.TargetAddr, strconv.Itoa(targets[i]))
+						} else {
+							tl.Target.TargetStr = strconv.Itoa(targets[i])
+						}
 					} else {
-						tl.Target.TargetStr = strconv.Itoa(targets[i])
+						tl.Target.TargetStr = t.Target.TargetStr
 					}
 				}
 				tl.Id = int(file.GetDb().JsonDb.GetTaskId())
@@ -753,25 +811,31 @@ loop:
 				tl.StripPre = t.StripPre
 				tl.MultiAccount = t.MultiAccount
 				if !client.HasTunnel(tl) {
+					if b := tool.TestServerPort(tl.Port, tl.Mode); !b && t.Mode != "secret" && t.Mode != "p2p" {
+						fail = true
+						_ = c.WriteAddFail()
+						break loop
+					}
 					if err := file.GetDb().NewTask(tl); err != nil {
 						logs.Notice("Add task error ", err.Error())
 						fail = true
 						_ = c.WriteAddFail()
 						break loop
 					}
-					if b := tool.TestServerPort(tl.Port, tl.Mode); !b && t.Mode != "secret" && t.Mode != "p2p" {
+					addedItems++
+					select {
+					case s.OpenTask <- tl:
+					case <-s.stopCh:
 						fail = true
 						_ = c.WriteAddFail()
 						break loop
 					}
-					addedItems++
-					s.OpenTask <- tl
 				}
 				_ = c.WriteAddOk()
 			}
 		}
 	}
-	if fail && client != nil {
+	if fail && isPub && client != nil {
 		s.DelClient(client.Id)
 	}
 	_ = c.Close()

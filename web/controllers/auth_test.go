@@ -699,3 +699,89 @@ trusted_proxies = 127.0.0.1,10.0.0.0/8
 		t.Fatalf("expected negative quotas clamped to 0, got rate=%d conn=%d tun=%d flow=%d", c.RateLimit, c.MaxConn, c.MaxTunnelNum, c.Flow.FlowLimit)
 	}
 }
+
+func TestCredentialsPreserveSpecialCharsReservedUsernameAndStoppedTaskEdit(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+`)
+	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, nil)
+	cookies := loginRR.Result().Cookies()
+	pageRR := doReq(http.MethodGet, "/client/list", nil, cookies, nil)
+	re := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`)
+	m := re.FindStringSubmatch(pageRR.Body.String())
+	if len(m) != 2 {
+		t.Fatal("missing csrf token")
+	}
+	csrf := map[string]string{"X-CSRF-Token": m[1]}
+
+	// 1. Admin Add client must reject reserved username "user"
+	rrReserved := doReq(http.MethodPost, "/client/add", url.Values{
+		"web_username": {"user"},
+		"remark":       {"bad"},
+	}, cookies, csrf)
+	if !strings.Contains(rrReserved.Body.String(), `"status": 0`) && !strings.Contains(rrReserved.Body.String(), `"status":0`) {
+		t.Fatalf("expected reserved username 'user' to be rejected: %s", rrReserved.Body.String())
+	}
+
+	// 2. Client credentials containing '&' must NOT be HTML-escaped into '&amp;'
+	rrAdd := doReq(http.MethodPost, "/client/add", url.Values{
+		"vkey":   {"vk&123'test"},
+		"u":      {"u&name"},
+		"p":      {"p&ss'word"},
+		"remark": {"client1"},
+	}, cookies, csrf)
+	if !strings.Contains(rrAdd.Body.String(), `"status": 1`) && !strings.Contains(rrAdd.Body.String(), `"status":1`) {
+		t.Fatalf("client add failed: %s", rrAdd.Body.String())
+	}
+	var addedClient *file.Client
+	file.GetDb().JsonDb.Clients.Range(func(_, v interface{}) bool {
+		cl := v.(*file.Client)
+		if cl.VerifyKey == "vk&123'test" {
+			addedClient = cl
+			return false
+		}
+		return true
+	})
+	if addedClient == nil {
+		t.Fatal("client vkey with '&' was corrupted instead of preserved")
+	}
+	defer addedClient.Rate.Stop()
+	if addedClient.Cnf.U != "u&name" || addedClient.Cnf.P != "p&ss'word" {
+		t.Fatalf("basic auth creds were HTML-escaped: u=%q p=%q", addedClient.Cnf.U, addedClient.Cnf.P)
+	}
+
+	// 3. Editing a stopped tunnel (Status=false) must NOT force-start it and must preserve '&' in Password
+	stoppedTask := &file.Tunnel{
+		Id:       88,
+		Mode:     "secret",
+		Password: "old-secret-password",
+		Status:   false,
+		Client:   addedClient,
+		Flow:     &file.Flow{},
+		Target:   &file.Target{TargetStr: "127.0.0.1:8080"},
+	}
+	_ = file.GetDb().NewTask(stoppedTask)
+	rrEdit := doReq(http.MethodPost, "/index/edit", url.Values{
+		"id":        {"88"},
+		"client_id": {strconv.Itoa(addedClient.Id)},
+		"type":      {"secret"},
+		"password":  {"new&secret'key"},
+		"target":    {"127.0.0.1:9090"},
+	}, cookies, csrf)
+	if !strings.Contains(rrEdit.Body.String(), `"status": 1`) && !strings.Contains(rrEdit.Body.String(), `"status":1`) {
+		t.Fatalf("edit stopped task failed: %s", rrEdit.Body.String())
+	}
+	gotTask, _ := file.GetDb().GetTask(88)
+	if gotTask.Status {
+		t.Fatal("editing a stopped tunnel wrongly forced Status=true")
+	}
+	if gotTask.Password != "new&secret'key" {
+		t.Fatalf("secret password with '&' was corrupted: %q", gotTask.Password)
+	}
+}

@@ -147,13 +147,13 @@ func (s *IndexController) Add() {
 		Port:      s.getIntNoErr("port"),
 		ServerIp:  serverIP,
 		Mode:      mode,
-		Target:    &file.Target{TargetStr: s.getEscapeString("target"), LocalProxy: localProxy},
+		Target:    &file.Target{TargetStr: s.GetString("target"), LocalProxy: localProxy},
 		Id:        int(file.GetDb().JsonDb.GetTaskId()),
 		Status:    true,
 		Remark:    s.getEscapeString("remark"),
-		Password:  s.getEscapeString("password"),
-		LocalPath: s.getEscapeString("local_path"),
-		StripPre:  s.getEscapeString("strip_pre"),
+		Password:  s.GetString("password"),
+		LocalPath: s.GetString("local_path"),
+		StripPre:  s.GetString("strip_pre"),
 		Flow:      &file.Flow{},
 	}
 	if !tool.TestServerPort(t.Port, t.Mode) {
@@ -174,6 +174,7 @@ func (s *IndexController) Add() {
 		return
 	}
 	if err := server.AddTask(t); err != nil {
+		_ = file.GetDb().DelTask(t.Id)
 		s.ajaxErr(err.Error())
 		return
 	}
@@ -236,11 +237,10 @@ func (s *IndexController) Edit() {
 		}
 		clientId = cid
 	}
-	if client, err := file.GetDb().GetClient(clientId); err != nil {
+	client, err := file.GetDb().GetClient(clientId)
+	if err != nil {
 		s.ajaxErr("modified error,the client is not exist")
 		return
-	} else {
-		t.Client = client
 	}
 	newPort := s.getIntNoErr("port")
 	// Validate port against newMode whenever port changes OR mode changes (prevents secret->tcp allow_ports bypass).
@@ -249,29 +249,51 @@ func (s *IndexController) Edit() {
 			s.ajaxErr("The port cannot be opened because it may has been occupied or is no longer allowed.")
 			return
 		}
-		t.Port = newPort
 	}
-	allowLocalProxy, _ := beego.AppConfig.Bool("allow_local_proxy")
-	allowMultiIP, _ := beego.AppConfig.Bool("allow_multi_ip")
-	if allowMultiIP {
-		t.ServerIp = s.getEscapeString("server_ip")
-	}
-	newPassword := s.getEscapeString("password")
+	newPassword := s.GetString("password")
 	if (newMode == "secret" || newMode == "p2p") && !file.GetDb().VerifySecretPassword(newPassword, id) {
 		s.ajaxErr("secret/p2p password must be non-empty and unique")
 		return
 	}
+	allowLocalProxy, _ := beego.AppConfig.Bool("allow_local_proxy")
+	allowMultiIP, _ := beego.AppConfig.Bool("allow_multi_ip")
+
+	t.RLock()
+	wasRunning := t.Status
+	t.RUnlock()
+
+	_ = server.StopServer(t.Id)
+
+	t.Lock()
+	t.Client = client
+	t.Port = newPort
+	if allowMultiIP {
+		t.ServerIp = s.getEscapeString("server_ip")
+	}
 	t.Mode = newMode
-	t.Target = &file.Target{TargetStr: s.getEscapeString("target")}
+	t.Target = &file.Target{
+		TargetStr:  s.GetString("target"),
+		LocalProxy: allowLocalProxy && s.getBoolNoErr("local_proxy"),
+	}
 	t.Password = newPassword
 	t.Id = id
-	t.LocalPath = s.getEscapeString("local_path")
-	t.StripPre = s.getEscapeString("strip_pre")
+	t.LocalPath = s.GetString("local_path")
+	t.StripPre = s.GetString("strip_pre")
 	t.Remark = s.getEscapeString("remark")
-	t.Target.LocalProxy = allowLocalProxy && s.getBoolNoErr("local_proxy")
+	t.Status = wasRunning
+	t.Unlock()
+
 	_ = file.GetDb().UpdateTask(t)
-	_ = server.StopServer(t.Id)
-	_ = server.StartTask(t.Id)
+	if wasRunning {
+		if err := server.StartTask(t.Id); err != nil {
+			t.Lock()
+			t.Status = false
+			t.Unlock()
+			_ = file.GetDb().UpdateTask(t)
+			s.ajaxErr("modified saved, but failed to restart task: " + err.Error())
+			return
+		}
+	}
 	s.ajaxOk("modified success")
 }
 
@@ -373,17 +395,17 @@ func (s *IndexController) AddHost() {
 	certFilePath := ""
 	keyFilePath := ""
 	if s.isAdmin() {
-		certFilePath = s.getEscapeString("cert_file_path")
-		keyFilePath = s.getEscapeString("key_file_path")
+		certFilePath = s.GetString("cert_file_path")
+		keyFilePath = s.GetString("key_file_path")
 	}
 	h := &file.Host{
 		Id:           int(file.GetDb().JsonDb.GetHostId()),
 		Host:         hostPattern,
-		Target:       &file.Target{TargetStr: s.getEscapeString("target"), LocalProxy: allowLocalProxy && s.getBoolNoErr("local_proxy")},
-		HeaderChange: s.getEscapeString("header"),
-		HostChange:   s.getEscapeString("hostchange"),
+		Target:       &file.Target{TargetStr: s.GetString("target"), LocalProxy: allowLocalProxy && s.getBoolNoErr("local_proxy")},
+		HeaderChange: s.GetString("header"),
+		HostChange:   s.GetString("hostchange"),
 		Remark:       s.getEscapeString("remark"),
-		Location:     s.getEscapeString("location"),
+		Location:     s.GetString("location"),
 		Flow:         &file.Flow{},
 		Scheme:       s.getEscapeString("scheme"),
 		KeyFilePath:  keyFilePath,
@@ -435,7 +457,7 @@ func (s *IndexController) EditHost() {
 		clientId = cid
 	}
 	newHost := strings.TrimSpace(s.getEscapeString("host"))
-	newLocation := s.getEscapeString("location")
+	newLocation := s.GetString("location")
 	if newLocation == "" {
 		newLocation = "/"
 	}
@@ -458,25 +480,29 @@ func (s *IndexController) EditHost() {
 		s.ajaxErr("host has exist")
 		return
 	}
-	if client, err := file.GetDb().GetClient(clientId); err != nil {
+	client, err := file.GetDb().GetClient(clientId)
+	if err != nil {
 		s.ajaxErr("modified error,the client is not exist")
 		return
-	} else {
-		h.Client = client
 	}
 	allowLocalProxy, _ := beego.AppConfig.Bool("allow_local_proxy")
+	h.Lock()
+	h.Client = client
 	h.Host = newHost
-	h.Target = &file.Target{TargetStr: s.getEscapeString("target")}
-	h.HeaderChange = s.getEscapeString("header")
-	h.HostChange = s.getEscapeString("hostchange")
+	h.Target = &file.Target{
+		TargetStr:  s.GetString("target"),
+		LocalProxy: allowLocalProxy && s.getBoolNoErr("local_proxy"),
+	}
+	h.HeaderChange = s.GetString("header")
+	h.HostChange = s.GetString("hostchange")
 	h.Remark = s.getEscapeString("remark")
 	h.Location = newLocation
 	h.Scheme = newScheme
 	if s.isAdmin() {
-		h.KeyFilePath = s.getEscapeString("key_file_path")
-		h.CertFilePath = s.getEscapeString("cert_file_path")
+		h.KeyFilePath = s.GetString("key_file_path")
+		h.CertFilePath = s.GetString("cert_file_path")
 	}
-	h.Target.LocalProxy = allowLocalProxy && s.getBoolNoErr("local_proxy")
+	h.Unlock()
 	file.GetDb().JsonDb.StoreHostToJsonFile()
 	s.ajaxOk("modified success")
 }

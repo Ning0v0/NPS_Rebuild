@@ -1,6 +1,8 @@
 package controllers
 
 import (
+	"sync/atomic"
+
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
@@ -24,8 +26,15 @@ func sanitizeClient(c *file.Client) *file.Client {
 	if c == nil {
 		return nil
 	}
+	c.RLock()
+	defer c.RUnlock()
+	var cnfCopy *file.Config
+	if c.Cnf != nil {
+		cp := *c.Cnf
+		cnfCopy = &cp
+	}
 	return &file.Client{
-		Cnf:             c.Cnf,
+		Cnf:             cnfCopy,
 		Id:              c.Id,
 		VerifyKey:       c.VerifyKey,
 		Addr:            c.Addr,
@@ -38,7 +47,7 @@ func sanitizeClient(c *file.Client) *file.Client {
 		NoStore:         c.NoStore,
 		NoDisplay:       c.NoDisplay,
 		MaxConn:         c.MaxConn,
-		NowConn:         c.NowConn,
+		NowConn:         atomic.LoadInt32(&c.NowConn),
 		WebUserName:     c.WebUserName,
 		WebPassword:     "",
 		ConfigConnAllow: c.ConfigConnAllow,
@@ -81,6 +90,11 @@ func (s *ClientController) Add() {
 		s.display()
 		return
 	}
+	webUserName := s.getEscapeString("web_username")
+	if webUserName != "" && (webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "")) {
+		s.ajaxErr("web login username is reserved, please reset")
+		return
+	}
 	webPass := s.GetString("web_password")
 	if len(webPass) > 72 {
 		s.ajaxErr("password length must not exceed 72 bytes")
@@ -95,20 +109,20 @@ func (s *ClientController) Add() {
 		webPass = hashed
 	}
 	t := &file.Client{
-		VerifyKey: s.getEscapeString("vkey"),
+		VerifyKey: s.GetString("vkey"),
 		Id:        int(file.GetDb().JsonDb.GetClientId()),
 		Status:    true,
 		Remark:    s.getEscapeString("remark"),
 		Cnf: &file.Config{
-			U:        s.getEscapeString("u"),
-			P:        s.getEscapeString("p"),
+			U:        s.GetString("u"),
+			P:        s.GetString("p"),
 			Compress: common.GetBoolByStr(s.getEscapeString("compress")),
 			Crypt:    s.getBoolNoErr("crypt"),
 		},
 		ConfigConnAllow: s.getBoolNoErr("config_conn_allow"),
 		RateLimit:       nonNegative(s.getIntNoErr("rate_limit")),
 		MaxConn:         nonNegative(s.getIntNoErr("max_conn")),
-		WebUserName:     s.getEscapeString("web_username"),
+		WebUserName:     webUserName,
 		WebPassword:     webPass,
 		MaxTunnelNum:    nonNegative(s.getIntNoErr("max_tunnel")),
 		Flow: &file.Flow{
@@ -171,23 +185,43 @@ func (s *ClientController) Edit() {
 	}
 	webUserName := s.getEscapeString("web_username")
 	if webUserName != "" {
-		if webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
+		if webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
 			s.ajaxErr("web login username duplicate, please reset")
 			return
 		}
 	}
-	if newPass := s.GetString("web_password"); len(newPass) > 72 {
+	newPass := s.GetString("web_password")
+	if len(newPass) > 72 {
 		s.ajaxErr("password length must not exceed 72 bytes")
 		return
 	}
+	var hashedPass string
+	if newPass != "" {
+		var hashErr error
+		hashedPass, hashErr = crypt.HashPassword(newPass)
+		if hashErr != nil {
+			s.ajaxErr("failed to hash password")
+			return
+		}
+	}
+	var newVkey string
 	if s.isAdmin() {
-		newVkey := s.getEscapeString("vkey")
+		newVkey = s.GetString("vkey")
+		if newVkey != "" && !file.GetDb().VerifyVkey(newVkey, c.Id) {
+			s.ajaxErr("Vkey duplicate, please reset")
+			return
+		}
+	}
+	allowChangeUser, err := beego.AppConfig.Bool("allow_user_change_username")
+	canChangeUser := s.isAdmin() || (err == nil && allowChangeUser)
+
+	c.Lock()
+	if s.isAdmin() {
 		if newVkey != "" {
-			if !file.GetDb().VerifyVkey(newVkey, c.Id) {
-				s.ajaxErr("Vkey duplicate, please reset")
-				return
-			}
 			c.VerifyKey = newVkey
+		}
+		if c.Flow == nil {
+			c.Flow = &file.Flow{}
 		}
 		c.Flow.FlowLimit = int64(nonNegative(s.getIntNoErr("flow_limit")))
 		c.RateLimit = nonNegative(s.getIntNoErr("rate_limit"))
@@ -196,31 +230,31 @@ func (s *ClientController) Edit() {
 		c.ConfigConnAllow = s.getBoolNoErr("config_conn_allow")
 	}
 	c.Remark = s.getEscapeString("remark")
-	c.Cnf.U = s.getEscapeString("u")
-	c.Cnf.P = s.getEscapeString("p")
+	if c.Cnf == nil {
+		c.Cnf = &file.Config{}
+	}
+	c.Cnf.U = s.GetString("u")
+	c.Cnf.P = s.GetString("p")
 	c.Cnf.Compress = common.GetBoolByStr(s.getEscapeString("compress"))
 	c.Cnf.Crypt = s.getBoolNoErr("crypt")
-	b, err := beego.AppConfig.Bool("allow_user_change_username")
-	if s.isAdmin() || (err == nil && b) {
+	if canChangeUser {
 		c.WebUserName = webUserName
 	}
-	if newPass := s.GetString("web_password"); newPass != "" {
-		hashed, err := crypt.HashPassword(newPass)
-		if err != nil {
-			s.ajaxErr("failed to hash password")
-			return
-		}
-		c.WebPassword = hashed
+	if hashedPass != "" {
+		c.WebPassword = hashedPass
 	}
-	if c.Rate != nil {
-		c.Rate.Stop()
-	}
+	oldRate := c.Rate
+	var newRate *rate.Rate
 	if c.RateLimit > 0 {
-		c.Rate = rate.NewRate(int64(c.RateLimit * 1024))
-		c.Rate.Start()
+		newRate = rate.NewRate(int64(c.RateLimit * 1024))
 	} else {
-		c.Rate = rate.NewRate(int64(2 << 23))
-		c.Rate.Start()
+		newRate = rate.NewRate(int64(2 << 23))
+	}
+	newRate.Start()
+	c.Rate = newRate
+	c.Unlock()
+	if oldRate != nil {
+		oldRate.Stop()
 	}
 	file.GetDb().JsonDb.StoreClientsToJsonFile()
 	s.ajaxOk("save success")

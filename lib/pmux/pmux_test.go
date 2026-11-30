@@ -93,3 +93,35 @@ func TestPortConnSmallBufferReadAndCaseInsensitiveHost(t *testing.T) {
 		t.Fatal("expected uppercase HOST header to route to manager listener")
 	}
 }
+
+func TestPortListenerCloseUnblocksAcceptAndNilListenerNoPanic(t *testing.T) {
+	pMux := &PortMux{
+		doneCh:      make(chan struct{}),
+		clientConn:  make(chan *PortConn),
+		httpConn:    make(chan *PortConn),
+		httpsConn:   make(chan *PortConn),
+		managerConn: make(chan *PortConn),
+	}
+	// Listener is nil (simulates bind failure) -> must not panic
+	pl := pMux.GetClientListener()
+	if pl.Addr() != nil {
+		t.Fatalf("expected nil Addr on unbound PortMux, got %v", pl.Addr())
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := pl.Accept()
+		done <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if err := pl.Close(); err != nil {
+		t.Fatalf("PortListener.Close: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected Accept error after PortListener.Close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("PortListener.Accept did not unblock after PortListener.Close")
+	}
+}
