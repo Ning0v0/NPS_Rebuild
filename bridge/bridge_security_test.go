@@ -472,4 +472,17 @@ func TestBridgeRejectsPubClientDataChannelsAndUnknownFlagsCloseConn(t *testing.T
 		t.Fatal("expected unknown typeDeal flag to close connection")
 	}
 	_ = c2.Close()
+
+	// 3. Invalid WORK_SECRET password guesses must trigger bridge auth failure throttling
+	for i := 0; i < bridgeMaxAuthFails; i++ {
+		sSec, cSec := net.Pipe()
+		go func() {
+			_, _ = cSec.Write([]byte(crypt.Md5("wrong-secret-guess")))
+		}()
+		b.typeDeal(common.WORK_SECRET, conn.NewConn(sSec), pub.Id, "0.27.15")
+		_ = cSec.Close()
+	}
+	if !b.isBridgeIPBlocked("pipe:0") {
+		t.Fatal("expected repeated invalid WORK_SECRET attempts to throttle source IP")
+	}
 }

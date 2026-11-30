@@ -118,18 +118,24 @@ func DealBridgeTask() {
 			}
 		case s := <-Bridge.SecretChan:
 			logs.Trace("New secret connection, addr", s.Conn.Conn.RemoteAddr())
-			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil && t.Client != nil {
+			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil && t.Client != nil && t.Target != nil {
 				if t.Status {
+					targetAddr, err := t.Target.GetRandomTarget()
+					if err != nil {
+						logs.Warn("secret task id %d target error: %v", t.Id, err)
+						_ = s.Conn.Close()
+						continue
+					}
 					bs := proxy.NewBaseServer(Bridge, t)
 					if err := bs.CheckFlowAndConnNum(t.Client); err != nil {
 						logs.Warn("client id %d, task id %d, error %s, when secret connection", t.Client.Id, t.Id, err.Error())
 						_ = s.Conn.Close()
 						continue
 					}
-					go func(task *file.Tunnel, base *proxy.BaseServer, sc *conn.Conn) {
+					go func(task *file.Tunnel, base *proxy.BaseServer, sc *conn.Conn, dst string) {
 						defer task.Client.AddConn()
-						_ = base.DealClient(sc, task.Client, task.Target.TargetStr, nil, common.CONN_TCP, nil, task.Flow, task.Target.LocalProxy)
-					}(t, bs, s.Conn)
+						_ = base.DealClient(sc, task.Client, dst, nil, common.CONN_TCP, nil, task.Flow, task.Target.LocalProxy)
+					}(t, bs, s.Conn, targetAddr)
 				} else {
 					_ = s.Conn.Close()
 					logs.Trace("This key %s cannot be processed,status is close", s.Password)

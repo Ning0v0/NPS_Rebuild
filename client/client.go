@@ -85,6 +85,11 @@ retry:
 	}
 	logs.Info("Successful connection with server %s", s.svrAddr)
 	s.mu.Lock()
+	if s.closed.Load() {
+		s.mu.Unlock()
+		_ = c.Close()
+		return
+	}
 	s.signal = c
 	s.mu.Unlock()
 	//monitor the connection
@@ -200,6 +205,11 @@ func (s *TRPClient) newChan() {
 	}
 	mux := nps_mux.NewMux(tunnel.Conn, s.bridgeConnType, s.disconnectTime)
 	s.mu.Lock()
+	if s.closed.Load() {
+		s.mu.Unlock()
+		_ = mux.Close()
+		return
+	}
 	s.tunnel = mux
 	s.mu.Unlock()
 	for {

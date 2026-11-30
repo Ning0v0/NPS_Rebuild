@@ -848,4 +848,22 @@ allow_multi_ip = true
 	if !strings.Contains(badSchemeRR.Body.String(), `"status": 0`) && !strings.Contains(badSchemeRR.Body.String(), `"status":0`) {
 		t.Fatalf("expected invalid scheme 'ftp' to be rejected: %s", badSchemeRR.Body.String())
 	}
+
+	// 6. Oversized X-NPS-Nonce (>128 chars) must be rejected cleanly
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+auth_key = hmac_nonce_cap_secret
+`)
+	longNonce := strings.Repeat("n", 200)
+	tsNow := strconv.FormatInt(time.Now().Unix(), 10)
+	sigLong := crypt.HmacSha256("hmac_nonce_cap_secret", tsNow+"\n"+longNonce+"\nPOST\n/client/list")
+	rrLong := doReq(http.MethodPost, "/client/list", url.Values{"offset": {"0"}, "limit": {"10"}}, nil, map[string]string{
+		"X-NPS-Signature": sigLong,
+		"X-NPS-Timestamp": tsNow,
+		"X-NPS-Nonce":     longNonce,
+	})
+	if rrLong.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on oversized X-NPS-Nonce, got %d", rrLong.Code)
+	}
 }

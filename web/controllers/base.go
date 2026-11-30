@@ -83,6 +83,9 @@ func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []b
 		return false
 	}
 	nonce = strings.TrimSpace(nonce)
+	if len(nonce) > 128 {
+		return false
+	}
 	bodyHashHeader = strings.ToLower(strings.TrimSpace(bodyHashHeader))
 	if bodyHashHeader != "" {
 		sum := sha256.Sum256(rawBody)

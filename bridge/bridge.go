@@ -408,6 +408,12 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		return
 	case common.WORK_SECRET:
 		if b, err := c.GetShortContent(32); err == nil {
+			t := file.GetDb().GetTaskByMd5Password(string(b))
+			if t == nil || t.Client == nil || !t.Status || t.Mode != "secret" {
+				s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
+				_ = c.Close()
+				return
+			}
 			c.SetAlive(s.tunnelType)
 			select {
 			case s.SecretChan <- conn.NewSecret(string(b), c):
@@ -509,7 +515,11 @@ func (s *Bridge) register(c *conn.Conn) {
 
 func (s *Bridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (target net.Conn, err error) {
 	if link.LocalProxy {
-		target, err = net.Dial("tcp", link.Host)
+		timeout := link.Option.Timeout
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		target, err = net.DialTimeout("tcp", link.Host, timeout)
 		return
 	}
 	if v, ok := s.Client.Load(clientId); ok {

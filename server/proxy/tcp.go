@@ -205,15 +205,21 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 		return err
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	if err := s.auth(r, c, s.task.Client.Cnf.U, s.task.Client.Cnf.P); err != nil {
+	var authUser, authPass string
+	if s.task.Client != nil && s.task.Client.Cnf != nil {
+		authUser = s.task.Client.Cnf.U
+		authPass = s.task.Client.Cnf.P
+	}
+	if err := s.auth(r, c, authUser, authPass); err != nil {
 		return err
 	}
+	var onConnected func()
 	if r.Method == http.MethodConnect {
-		if _, err := c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
-			_ = c.Close()
-			return err
-		}
 		rb = nil
+		onConnected = func() {
+			_, _ = c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		}
 	}
-	return s.DealClient(c, s.task.Client, addr, rb, common.CONN_TCP, nil, s.task.Flow, s.task.Target.LocalProxy)
+	localProxy := s.task.Target != nil && s.task.Target.LocalProxy
+	return s.DealClient(c, s.task.Client, addr, rb, common.CONN_TCP, onConnected, s.task.Flow, localProxy)
 }

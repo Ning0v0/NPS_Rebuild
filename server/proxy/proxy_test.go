@@ -581,4 +581,33 @@ func TestHTTPHeadDoesNotPoisonGetCacheAndSSEBypassesCache(t *testing.T) {
 	_, _ = io.ReadAll(cp1)
 	_ = cp1.Close()
 	<-doneS5
+
+	// 4. ProcessHttp CONNECT must NOT emit "200 Connection established" if bridge SendLinkInfo fails
+	failBridge := failDialBridge{}
+	httpProxyTask := &file.Tunnel{
+		Id:     10,
+		Mode:   "httpProxy",
+		Client: &file.Client{Id: 10, Status: true}, // also tests nil Cnf & nil Target
+	}
+	hpSrv := NewTunnelModeServer(ProcessHttp, failBridge, httpProxyTask)
+	hs1, hc1 := net.Pipe()
+	doneHP := make(chan error, 1)
+	go func() {
+		doneHP <- ProcessHttp(conn.NewConn(hs1), hpSrv)
+	}()
+	_, _ = hc1.Write([]byte("CONNECT blocked.example.com:443 HTTP/1.1\r\nHost: blocked.example.com:443\r\n\r\n"))
+	gotReply, _ := io.ReadAll(hc1)
+	_ = hc1.Close()
+	if err := <-doneHP; err == nil {
+		t.Fatal("expected error from ProcessHttp when SendLinkInfo fails")
+	}
+	if strings.Contains(string(gotReply), "200 Connection established") {
+		t.Fatalf("ProcessHttp sent fake 200 Connection established before dialing target: %q", string(gotReply))
+	}
+}
+
+type failDialBridge struct{}
+
+func (failDialBridge) SendLinkInfo(_ int, _ *conn.Link, _ *file.Tunnel) (net.Conn, error) {
+	return nil, io.ErrUnexpectedEOF
 }
