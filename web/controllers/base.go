@@ -125,6 +125,13 @@ func (s *BaseController) currentClientIDVal() (int, bool) {
 	return s.currentClientID, s.hasClientID
 }
 
+func safeDestroySession(c *beego.Controller) {
+	if c == nil || c.Ctx == nil || c.Ctx.Input == nil || c.Ctx.Input.CruSession == nil || beego.GlobalSessions == nil {
+		return
+	}
+	_ = c.DestroySession()
+}
+
 func (s *BaseController) abortUnauthorized() {
 	if s.IsAjax() || s.Ctx.Request.Method != http.MethodGet {
 		s.Ctx.Output.SetStatus(http.StatusUnauthorized)
@@ -184,7 +191,7 @@ func (s *BaseController) Prepare() {
 		}
 		isAdmin, ok := s.GetSession("isAdmin").(bool)
 		if !ok {
-			_ = s.DestroySession()
+			safeDestroySession(&s.Controller)
 			s.abortUnauthorized()
 			return
 		}
@@ -212,7 +219,7 @@ func (s *BaseController) Prepare() {
 		if !isAdmin {
 			clientID, ok := s.GetSession("clientId").(int)
 			if !ok || clientID <= 0 {
-				_ = s.DestroySession()
+				safeDestroySession(&s.Controller)
 				s.abortUnauthorized()
 				return
 			}

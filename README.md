@@ -16,7 +16,7 @@
 
 ## Why NPS Rebuild?
 
-Compared to the final upstream `v0.26.10` release (2021), **NPS Rebuild** (`v0.27.15`) delivers:
+Compared to the final upstream `v0.26.10` release (2021), **NPS Rebuild** (`v0.27.x`) delivers:
 
 - **Modern Go & Dependencies**: Built on Go `1.27+`, [`beego/v2`](https://github.com/beego/beego) (`v2.3.10`), [`xtaci/kcp-go/v5`](https://github.com/xtaci/kcp-go), and [`fyne.io/fyne/v2`](https://fyne.io/fyne) (`v2.8.3`), with `govulncheck` reporting **0 known vulnerabilities**.
 - **Internalized & Hardened Multiplexer (`lib/mux`)**: Replaced the unmaintained `ehang.io/nps-mux` dependency—eliminating file-descriptor leaks, unsafe lock-free queue races, zero-length frame DoS, deadline stalls, and bandwidth calculation overflows.

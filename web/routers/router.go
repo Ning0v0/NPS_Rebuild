@@ -1,6 +1,8 @@
 package routers
 
 import (
+	"net/http"
+
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	beego "github.com/beego/beego/v2/server/web"
 	beecontext "github.com/beego/beego/v2/server/web/context"
@@ -15,6 +17,16 @@ func setSecurityHeaders(ctx *beecontext.Context) {
 }
 
 func Init() {
+	// Configure Beego v2 session & body flags BEFORE registering routes so
+	// ControllerInfo.sessionOn captures SessionOn=true at registration time.
+	beego.BConfig.CopyRequestBody = true
+	beego.BConfig.WebConfig.Session.SessionOn = true
+	beego.BConfig.WebConfig.Session.SessionName = "nps_session"
+	beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly = false
+	beego.BConfig.WebConfig.Session.SessionEnableSidInURLQuery = false
+	beego.BConfig.WebConfig.Session.SessionEnableSidInHTTPHeader = false
+	beego.BConfig.WebConfig.Session.SessionCookieSameSite = http.SameSiteLaxMode
+
 	beego.InsertFilter("/*", beego.BeforeStatic, setSecurityHeaders, beego.WithReturnOnOutput(false))
 	web_base_url := beego.AppConfig.DefaultString("web_base_url", "")
 	if len(web_base_url) > 0 {

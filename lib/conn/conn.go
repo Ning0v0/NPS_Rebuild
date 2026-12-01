@@ -425,6 +425,8 @@ func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Ra
 }
 
 // GetConn wraps conn with optional TLS encryption, Snappy compression, and rate limiting.
+// TLS encryption and Snappy compression are mutually exclusive (if cpt is true, snappy is not applied)
+// to maintain exact wire compatibility with npc 0.26.x clients.
 func GetConn(conn net.Conn, cpt, snappy bool, rt *rate.Rate, isServer bool) io.ReadWriteCloser {
 	var rw io.ReadWriteCloser = conn
 	if cpt {
@@ -433,8 +435,7 @@ func GetConn(conn net.Conn, cpt, snappy bool, rt *rate.Rate, isServer bool) io.R
 		} else {
 			rw = crypt.NewTlsClientConn(conn)
 		}
-	}
-	if snappy {
+	} else if snappy {
 		rw = NewSnappyConn(rw)
 	}
 	return rate.NewRateConn(rw, rt)

@@ -14,7 +14,7 @@
 
 ---
 
-## 相較原版 v0.26.10 的核心改進（`v0.27.15`）
+## 相較原版 v0.26.10 的核心改進（`v0.27.x`）
 
 - **現代化 Go 工具鏈與依賴**：升級至 Go `1.27+`、[`beego/v2`](https://github.com/beego/beego)（`v2.3.10`）、[`xtaci/kcp-go/v5`](https://github.com/xtaci/kcp-go) 與 [`fyne.io/fyne/v2`](https://fyne.io/fyne)（`v2.8.3`），並通過 `govulncheck` **0 已知漏洞**掃描。
 - **內化並修復多路複用引擎（`lib/mux`）**：移除廢棄的 `ehang.io/nps-mux` 依賴，修復檔案描述符（FD）洩漏、無鎖佇列／視窗 Data Race、零長度封包 DoS、寫入超時阻塞與頻寬計算除零溢位。

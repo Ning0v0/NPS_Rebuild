@@ -31,8 +31,11 @@ import (
 )
 
 var (
-	level string
-	ver   = flag.Bool("version", false, "show current version")
+	level        string
+	ver          = flag.Bool("version", false, "show current version")
+	logPathFlag  = flag.String("log_path", "", "nps log file path")
+	logLevelFlag = flag.String("log_level", "", "nps log level 0~7")
+	logTypeFlag  = flag.String("log", "", "nps log output mode (stdout|file)")
 )
 
 func main() {
@@ -42,17 +45,32 @@ func main() {
 		common.PrintVersion()
 		return
 	}
+	subCmd := ""
+	if flag.NArg() > 0 {
+		subCmd = flag.Arg(0)
+		// Also accept flags placed after subcommand (e.g., "nps service -log_path=/var/log/nps.log")
+		if flag.NArg() > 1 {
+			_ = flag.CommandLine.Parse(flag.Args()[1:])
+		}
+	}
 	if err := beego.LoadAppConfig("ini", filepath.Join(common.GetRunPath(), "conf", "nps.conf")); err != nil {
 		log.Fatalln("load config file error", err.Error())
 	}
 	common.InitPProfFromFile()
-	if level = beego.AppConfig.DefaultString("log_level", ""); level == "" {
+	level = *logLevelFlag
+	if level == "" {
+		level = beego.AppConfig.DefaultString("log_level", "")
+	}
+	if level == "" {
 		level = "7"
 	}
 	logs.Reset()
 	logs.EnableFuncCallDepth(true)
 	logs.SetLogFuncCallDepth(3)
-	logPath := beego.AppConfig.DefaultString("log_path", "")
+	logPath := *logPathFlag
+	if logPath == "" {
+		logPath = beego.AppConfig.DefaultString("log_path", "")
+	}
 	if logPath == "" {
 		logPath = common.GetLogPath()
 	}
@@ -66,7 +84,8 @@ func main() {
 		Option:      options,
 	}
 	svcConfig.Arguments = append(svcConfig.Arguments, "service")
-	if len(os.Args) > 1 && os.Args[1] == "service" {
+	useFileLog := subCmd == "service" || *logTypeFlag == "file"
+	if useFileLog {
 		cfgBytes, _ := json.Marshal(map[string]interface{}{
 			"level":    levelInt,
 			"filename": logPath,
@@ -102,8 +121,8 @@ func main() {
 		server.Shutdown()
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] != "service" {
-		switch os.Args[1] {
+	if subCmd != "" && subCmd != "service" {
+		switch subCmd {
 		case "reload":
 			daemon.InitDaemon("nps", common.GetRunPath(), common.GetTmpPath())
 			return
@@ -119,7 +138,7 @@ func main() {
 				logs.Error(err)
 				return
 			}
-			err = service.Control(s, os.Args[1])
+			err = service.Control(s, subCmd)
 			if err != nil {
 				logs.Error("Valid actions: %q\n%s", service.ControlAction, err.Error())
 			}
@@ -133,20 +152,20 @@ func main() {
 		case "start", "restart", "stop":
 			if service.Platform() == "unix-systemv" {
 				logs.Info("unix-systemv service")
-				cmd := exec.Command("/etc/init.d/"+svcConfig.Name, os.Args[1])
+				cmd := exec.Command("/etc/init.d/"+svcConfig.Name, subCmd)
 				err := cmd.Run()
 				if err != nil {
 					logs.Error(err)
 				}
 				return
 			}
-			err := service.Control(s, os.Args[1])
+			err := service.Control(s, subCmd)
 			if err != nil {
 				logs.Error("Valid actions: %q\n%s", service.ControlAction, err.Error())
 			}
 			return
 		case "uninstall":
-			err := service.Control(s, os.Args[1])
+			err := service.Control(s, subCmd)
 			if err != nil {
 				logs.Error("Valid actions: %q\n%s", service.ControlAction, err.Error())
 			}

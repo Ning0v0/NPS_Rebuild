@@ -867,3 +867,58 @@ auth_key = hmac_nonce_cap_secret
 		t.Fatalf("expected 401 on oversized X-NPS-Nonce, got %d", rrLong.Code)
 	}
 }
+
+func TestRoutersInitBeforeSessionConfigDoesNotPanicOnDashboard(t *testing.T) {
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	if err := os.MkdirAll(confDir, 0755); err != nil {
+		t.Fatalf("mkdir conf: %v", err)
+	}
+	confPath := filepath.Join(confDir, "nps.conf")
+	if err := os.WriteFile(confPath, []byte("appname = nps\nrunmode = dev\nweb_username = admin\nweb_password = adminpass\n"), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	if err := beego.LoadAppConfig("ini", confPath); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+
+	// Reproduce exact cmd/nps/nps.go startup sequence: SessionOn starts FALSE before routers.Init()!
+	beego.BConfig.WebConfig.Session.SessionOn = false
+	beego.BConfig.CopyRequestBody = false
+	wd, _ := os.Getwd()
+	viewsPath := filepath.Clean(filepath.Join(wd, "..", "views"))
+	beego.SetViewsPath(viewsPath)
+	_ = beego.AddViewPath(viewsPath)
+
+	beego.BeeApp = beego.NewHttpSever()
+	routers.Init()
+	beego.BeeApp.Handlers.Init()
+	var err error
+	beego.GlobalSessions, err = session.NewManager("memory", &session.ManagerConfig{
+		CookieName:      beego.BConfig.WebConfig.Session.SessionName,
+		EnableSetCookie: true,
+		Gclifetime:      3600,
+	})
+	if err != nil {
+		t.Fatalf("session.NewManager: %v", err)
+	}
+	file.InitDbForTest(tmp)
+
+	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"adminpass"}}, nil, nil)
+	if loginRR.Code != http.StatusOK || !strings.Contains(loginRR.Body.String(), `"status":1`) && !strings.Contains(loginRR.Body.String(), `"status": 1`) {
+		t.Fatalf("login failed: %d %s", loginRR.Code, loginRR.Body.String())
+	}
+	cookies := loginRR.Result().Cookies()
+
+	// Previously GET /index/index panicked with nil pointer dereference in base.go:181!
+	dashRR := doReq(http.MethodGet, "/index/index", nil, cookies, nil)
+	if dashRR.Code != http.StatusOK || !strings.Contains(dashRR.Body.String(), "csrf-token") {
+		t.Fatalf("expected 200 dashboard after login, got %d: %s", dashRR.Code, dashRR.Body.String())
+	}
+
+	// Logout should also work cleanly without nil CruSession panic
+	outRR := doReq(http.MethodGet, "/login/out", nil, cookies, nil)
+	if outRR.Code != http.StatusFound {
+		t.Fatalf("expected 302 redirect on /login/out, got %d", outRR.Code)
+	}
+}

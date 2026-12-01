@@ -340,7 +340,7 @@ func (self *LoginController) Out() {
 			}
 		}
 	}
-	_ = self.DestroySession()
+	safeDestroySession(&self.Controller)
 	self.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)
 }
 
