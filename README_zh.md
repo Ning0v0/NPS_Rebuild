@@ -1,91 +1,124 @@
-
 # NPS Rebuild
-![](https://img.shields.io/github/stars/Ning0v0/NPS_Rebuild.svg)   ![](https://img.shields.io/github/forks/Ning0v0/NPS_Rebuild.svg)
-![CI](https://github.com/Ning0v0/NPS_Rebuild/workflows/CI/badge.svg)
-![Release](https://github.com/Ning0v0/NPS_Rebuild/workflows/Release/badge.svg)
 
-> 本專案 Fork 自已停止維護的 [`ehang-io/nps`](https://github.com/ehang-io/nps)，已完成 Go 工具鏈現代化、全面安全漏洞修補（`govulncheck` 0 漏洞）、內化並修復多路複用引擎（`lib/mux`）、Beego v2 遷移、HTTP/HTTPS 代理重寫、優雅關機、`/healthz` 與 Prometheus `/metrics` 監控端點。
+[![CI](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/ci.yml/badge.svg)](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/ci.yml)
+[![Release](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/release.yml/badge.svg)](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Ning0v0/NPS_Rebuild)](https://github.com/Ning0v0/NPS_Rebuild/releases)
+[![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go)](https://go.dev/)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-[README](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README.md)|[中文文档](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README_zh.md)
+[English](README.md) | [繁體/簡體中文](README_zh.md)
 
-nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务器。目前支持**tcp、udp流量转发**，可支持任何**tcp、udp**上层协议（访问内网网站、本地支付接口调试、ssh访问、远程桌面，内网dns解析等等……），此外还**支持内网http代理、内网socks5代理**、**p2p等**，并带有功能强大的web管理端。
+**NPS Rebuild** 是基於已停止維護的 [`ehang-io/nps`](https://github.com/ehang-io/nps) 持續維護、現代化與全面安全加固的分支版本。在**完全向下相容既有 `npc 0.26.x` 客戶端**（`Core version: 0.26.0`）的同時，重構並修復了核心多路複用引擎、Web 框架、代理層、安全性與可觀測性。
 
+![NPS Web 管理介面](image/web.png)
 
-## 背景
-![image](https://github.com/Ning0v0/NPS_Rebuild/blob/master/image/web.png?raw=true)
+---
 
-1. 做微信公众号开发、小程序开发等----> 域名代理模式
+## 相較原版 v0.26.10 的核心改進（`v0.27.15`）
 
-2. 想在外网通过ssh连接内网的机器，做云服务器到内网服务器端口的映射，----> tcp代理模式
+- **現代化 Go 工具鏈與依賴**：升級至 Go `1.27+`、[`beego/v2`](https://github.com/beego/beego)（`v2.3.10`）、[`xtaci/kcp-go/v5`](https://github.com/xtaci/kcp-go) 與 [`fyne.io/fyne/v2`](https://fyne.io/fyne)（`v2.8.3`），並通過 `govulncheck` **0 已知漏洞**掃描。
+- **內化並修復多路複用引擎（`lib/mux`）**：移除廢棄的 `ehang.io/nps-mux` 依賴，修復檔案描述符（FD）洩漏、無鎖佇列／視窗 Data Race、零長度封包 DoS、寫入超時阻塞與頻寬計算除零溢位。
+- **重寫 HTTP/HTTPS 反向代理**：改用 Go 標準庫 `net/http/httputil.ReverseProxy`，支援 SSE／WebSocket 串流、CRLF Header 過濾、精確網域優先於泛解析的確定性路由，以及依 Cookie／Method／實際網域隔離的 TTL 快取。
+- **全方位安全加固**：
+  - Web 密碼採用 Bcrypt 雜湊儲存、登入輪換 Session ID、全面 CSRF 防護（含登出保護）、CSP 與安全標頭，並將前端升級至 jQuery `3.7.1`、Bootstrap `4.6.2`、Popper `1.16.1` 與 `bootstrap-table` `1.22.6`（`escape: true` + 全面跳脫）。
+  - 強化多用戶 RBAC 權限隔離、隧道模式／允許埠／泛解析白名單檢查，阻斷空密碼 `secret`/`p2p` 跨租戶越權、設定模式客戶端覆寫與遠端 Panic DoS。
+  - 登入、註冊、`/auth/getauthkey`、Bridge 金鑰驗證與 `WORK_SECRET` 猜測全面加上來源 IP 節流保護，並支援 `trusted_proxies` 反代真實 IP 解析。
+  - 新增嚴格 CA 憑證驗證選項（服務端 `bridge_tls_cert_file` / `bridge_tls_key_file`、客戶端 `-tls_ca` / `-tls_server_name`），防禦 `crypt=true` 隧道遭中間人攻擊。
+  - API 認證支援現代 `HMAC-SHA256`（`X-NPS-Signature`、`X-NPS-Timestamp`、`X-NPS-Nonce`、`X-NPS-Body-SHA256`），同時維持舊版 MD5 `auth_key` 相容。
+  - `nps update` / `npc update` 自更新改用純標準庫防 Tar-Slip／符號連結解壓並強制驗證 SHA-256 `checksums.txt`。
+- **穩定性與維運監控**：
+  - 支援 `SIGTERM` / `SIGINT` 優雅停機並自動刷新資料持久化、`SIGUSR1` 熱重載 `allow_ports`、`/healthz` 健康檢查、Prometheus `/metrics` 指標，以及標準 JSON 陣列資料庫格式（自動相容遷移舊版 `\n*#*` 格式）。
 
-3. 在非内网环境下使用内网dns，或者需要通过udp访问内网机器等----> udp代理模式
+---
 
-4. 在外网使用HTTP代理访问内网站点----> http代理模式
+## 支援功能與代理模式
 
-5. 搭建一个内网穿透ss，在外网如同使用内网vpn一样访问内网资源或者设备----> socks5代理模式
-## 特点
-- 协议支持全面，兼容几乎所有常用协议，例如tcp、udp、http(s)、socks5、p2p、http代理...
-- 全平台兼容(linux、windows、macos、群辉等)，支持一键安装为系统服务
-- 控制全面，同时支持服务端和客户端控制
-- https集成，支持将后端代理和web服务转成https，同时支持多证书
-- 操作简单，只需简单的配置即可在web ui上完成其余操作
-- 展示信息全面，流量、系统信息、即时带宽、客户端版本等
-- 扩展功能强大，该有的都有了（缓存、压缩、加密、流量限制、带宽限制、端口复用等等）
-- 域名解析具备自定义header、404页面配置、host修改、站点保护、URL路由、泛解析等功能
-- 服务端支持多用户和用户注册功能
+- **完整協定支援**：`tcp`、`udp`、`http`/`https` 域名反代（支援 SNI 透傳或 TLS 終結與多憑證）、`httpProxy`、`socks5`（TCP + UDP ASSOCIATE）、`secret` 私密代理、`p2p` 穿透與 `file` 本地檔案代理。
+- **連接埠複用（`lib/pmux`）**：單一埠口同時承載客戶端 Bridge、HTTP、HTTPS 與 Web 管理介面。
+- **精細控管**：客戶端速率限制、總流量限制、最大連線數、最大隧道數、Basic 認證、自訂 Header／Host 改寫與健康檢查故障切換。
+- **跨平台支援**：提供 Linux（`amd64`、`386`、`arm64`、`arm`、`arm_v5/v6/v7`、`mips`、`mipsle`、`mips64`、`mips64le`）、Windows（`amd64`、`386`、`arm64`）、macOS（`amd64`、`arm64`）、FreeBSD（`amd64`、`386`、`arm`、`arm64`）、C SDK（`npc_sdk.tar.gz`）及多架構 Docker 映像。
 
-**没找到你想要的功能？不要紧，点击[进入文档](https://ehang-io.github.io/nps)查找吧**
-## 快速开始
+---
 
-### 安装
-> [releases](https://github.com/Ning0v0/NPS_Rebuild/releases)
+## 快速開始
 
-下载对应的系统版本即可，服务端和客户端是单独的
+### 1. 下載發行版
 
-### 服务端启动
-下载完服务器压缩包后，解压，然后进入解压后的文件夹
+前往 [GitHub Releases](https://github.com/Ning0v0/NPS_Rebuild/releases) 下載對應作業系統與架構的 Server（`nps`）與 Client（`npc`）壓縮包，建議搭配 `checksums.txt` 校驗 SHA-256：
 
-- 执行安装命令
+```bash
+sha256sum -c checksums.txt --ignore-missing
+```
 
-对于linux|darwin ```sudo ./nps install```
+### 2. 啟動服務端（`nps`）
 
-对于windows，管理员身份运行cmd，进入安装目录 ```nps.exe install```
+```bash
+tar -xzf linux_amd64_server.tar.gz
 
-- 默认端口
+# 安裝為系統服務（Linux/macOS 配置位於 /etc/nps，Windows 位於 C:\Program Files\nps）
+sudo ./nps install
+sudo nps start
 
-nps默认配置文件使用了80，443，8080，8024端口
+# 或直接於前景啟動
+./nps
+```
 
-80与443端口为域名解析模式默认端口
+預設連接埠（`conf/nps.conf`）：
+- `80` / `443`：HTTP / HTTPS 域名代理
+- `8024`：客戶端網橋通訊埠
+- `8080`：Web 管理介面（`http://<伺服器IP>:8080`）
 
-8080为web管理访问端口
+> **正式環境安全檢查清單（`conf/nps.conf`）**：
+> 1. 務必修改預設的 `web_username=admin` 與 `web_password=123`（支援直接填入 bcrypt 雜湊）。
+> 2. 務必修改或清空範例 `public_vkey=123`；若啟用 Web API，請替換預設 16 位元組 `auth_crypt_key` 並設定高強度 `auth_key`。
+> 3. 建議開啟管理端 HTTPS（`web_open_ssl=true` 並更換正式憑證），若置於 Nginx/Cloudflare 後方請設定 `trusted_proxies`。
+> 4. 在不可信網路上使用 `crypt=true` 加密隧道時，建議配置 `bridge_tls_cert_file`/`bridge_tls_key_file` 並於客戶端加上 `-tls_ca` 與 `-tls_server_name`。
 
-8024为网桥端口，用于客户端与服务器通信
+### 3. 連線客戶端（`npc`）
 
-- 启动
+```bash
+# 命令列金鑰模式（可於 Web 面板客戶端展開列複製）
+./npc -server=<伺服器IP>:8024 -vkey=<客戶端密鑰> -type=tcp
 
-对于linux|darwin ```sudo nps start```
+# 啟用嚴格服務端 TLS 憑證驗證
+./npc -server=<伺服器IP>:8024 -vkey=<客戶端密鑰> -type=tcp -tls_ca=/path/to/ca.pem -tls_server_name=nps.example.com
 
-对于windows，管理员身份运行cmd，进入程序目录 ```nps.exe start```
+# 或使用設定檔模式
+./npc -config=conf/npc.conf
+```
 
-```安装后windows配置文件位于 C:\Program Files\nps，linux和darwin位于/etc/nps```
+### 4. Docker / GHCR 部署
 
-**如果发现没有启动成功，可以查看日志(Windows日志文件位于当前运行目录下，linux和darwin位于/var/log/nps.log)**
-- 访问服务端ip:web服务端口（默认为8080）
-- 使用用户名和密码登陆（默认admin/123，正式使用一定要更改）
-- 创建客户端
+```bash
+# 服務端（掛載自訂 conf 目錄至 /conf）
+docker run -d --name nps --restart unless-stopped --net=host \
+  -v $(pwd)/conf:/conf \
+  ghcr.io/ning0v0/nps-rebuild:latest
 
-### 客户端连接
-- 点击web管理中客户端前的+号，复制启动命令
-- 执行启动命令，linux直接执行即可，windows将./npc换成npc.exe用cmd执行
+# 客戶端（以非 root UID 65532 運行）
+docker run -d --name npc --restart unless-stopped \
+  ghcr.io/ning0v0/npc-rebuild:latest \
+  -server=<伺服器IP>:8024 -vkey=<客戶端密鑰> -type=tcp
+```
 
-如果需要注册到系统服务可查看[注册到系统服务](https://ehang-io.github.io/nps/#/use?id=注册到系统服务)
+---
 
-### 配置
-- 客户端连接后，在web中配置对应穿透服务即可
-- 更多高级用法见[完整文档](https://ehang-io.github.io/nps/)
+## 監控與開發構建
 
-## 贡献
-- 如果遇到bug可以直接提交至dev分支
-- 使用遇到问题可以通过issues反馈
-- 项目处于开发阶段，还有很多待完善的地方，如果可以贡献代码，请提交 PR 至 dev 分支
-- 如果有新的功能特性反馈，可以通过issues或者qq群反馈
+- **健康與指標端點**：`/healthz` 提供 JSON 存活與連線數狀態；`/metrics` 提供 Prometheus 格式指標（需設定 `metrics_enabled=true` 或通過管理員／API 認證）。
+- **原始碼編譯與測試（需 Go 1.27+）**：
+
+```bash
+make build
+make vet && go vet ./gui/...
+go test -count=1 -race ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+go run golang.org/x/vuln/cmd/govulncheck@latest ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+```
+
+更多說明請參考 [`docs/`](docs/README.md)。
+
+---
+
+## 授權條款
+
+本專案採用 **GNU General Public License v3.0 (GPLv3)** 授權，詳見 [LICENSE](LICENSE) 與 [lib/mux/LICENSE](lib/mux/LICENSE)。

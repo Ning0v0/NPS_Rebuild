@@ -1,87 +1,153 @@
-
 # NPS Rebuild
-![](https://img.shields.io/github/stars/Ning0v0/NPS_Rebuild.svg)   ![](https://img.shields.io/github/forks/Ning0v0/NPS_Rebuild.svg)
-![CI](https://github.com/Ning0v0/NPS_Rebuild/workflows/CI/badge.svg)
-![Release](https://github.com/Ning0v0/NPS_Rebuild/workflows/Release/badge.svg)
 
-> Maintained fork of the archived/unmaintained [`ehang-io/nps`](https://github.com/ehang-io/nps) project, modernized for current Go toolchains with security hardening, concurrency fixes, internalized & fixed multiplexer (`lib/mux`), Beego v2, Prometheus `/metrics` & `/healthz`, graceful shutdown, and zero known CVEs (`govulncheck`).
+[![CI](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/ci.yml/badge.svg)](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/ci.yml)
+[![Release](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/release.yml/badge.svg)](https://github.com/Ning0v0/NPS_Rebuild/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Ning0v0/NPS_Rebuild)](https://github.com/Ning0v0/NPS_Rebuild/releases)
+[![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go)](https://go.dev/)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-[README](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README.md)|[中文文档](https://github.com/Ning0v0/NPS_Rebuild/blob/master/README_zh.md)
+[English](README.md) | [繁體/簡體中文](README_zh.md)
 
-NPS is a lightweight, high-performance, powerful **intranet penetration** proxy server, with a powerful web management terminal.
+**NPS Rebuild** is an actively maintained, modernized, and security-hardened fork of the unmaintained [`ehang-io/nps`](https://github.com/ehang-io/nps) intranet penetration and reverse proxy server. It preserves **full wire compatibility with existing `npc 0.26.x` clients** (`Core version: 0.26.0`) while updating the toolchain, web framework, multiplexer, security model, and observability stack.
 
+![NPS Web Dashboard](image/web.png)
 
-![image](https://github.com/Ning0v0/NPS_Rebuild/blob/master/image/web.png?raw=true)
+---
 
-## Feature
+## Why NPS Rebuild?
 
-- Comprehensive protocol support, compatible with almost all commonly used protocols, such as tcp, udp, http(s), socks5, p2p, http proxy ...
-- Full platform compatibility (linux, windows, macos, Synology, etc.), support installation as a system service simply.
-- Comprehensive control, both client and server control are allowed.
-- Https integration, support to convert backend proxy and web services to https, and support multiple certificates.
-- Just simple configuration on web ui can complete most requirements.
-- Complete information display, such as traffic, system information, real-time bandwidth, client version, etc.
-- Powerful extension functions, everything is available (cache, compression, encryption, traffic limit, bandwidth limit, port reuse, etc.)
-- Domain name resolution has functions such as custom headers, 404 page configuration, host modification, site protection, URL routing, and pan-resolution.
-- Multi-user and user registration support on server.
+Compared to the final upstream `v0.26.10` release (2021), **NPS Rebuild** (`v0.27.15`) delivers:
 
-**Didn't find the feature you want? It doesn't matter, click [Enter the document](https://ehang-io.github.io/nps/) to find it!**
+- **Modern Go & Dependencies**: Built on Go `1.27+`, [`beego/v2`](https://github.com/beego/beego) (`v2.3.10`), [`xtaci/kcp-go/v5`](https://github.com/xtaci/kcp-go), and [`fyne.io/fyne/v2`](https://fyne.io/fyne) (`v2.8.3`), with `govulncheck` reporting **0 known vulnerabilities**.
+- **Internalized & Hardened Multiplexer (`lib/mux`)**: Replaced the unmaintained `ehang.io/nps-mux` dependency—eliminating file-descriptor leaks, unsafe lock-free queue races, zero-length frame DoS, deadline stalls, and bandwidth calculation overflows.
+- **Rewritten HTTP/HTTPS Reverse Proxy**: Built on Go's `net/http/httputil.ReverseProxy` with SSE/WebSocket streaming, CRLF header sanitization, deterministic exact-host-over-wildcard routing, and cookie/method/wildcard-isolated TTL caching.
+- **Comprehensive Security Hardening**:
+  - Bcrypt password hashing, session ID rotation on login, CSRF tokens on all state-changing endpoints (including logout), strict `Content-Security-Policy` & security headers, and `bootstrap-table` `1.22.6` + jQuery `3.7.1` + Bootstrap `4.6.2` + Popper `1.16.1` XSS-hardened templates.
+  - Multi-user RBAC isolation, tunnel mode/port/wildcard allowlist validation, and protection against empty-password `secret`/`p2p` cross-tenant bypasses and config-mode client hijacking.
+  - IP-based rate limiting for Web login, registration, `/auth/getauthkey`, bridge vkey verification, and `WORK_SECRET` brute-force attempts (with configurable `trusted_proxies` support).
+  - Optional strict CA-verified TLS for `crypt=true` tunnels (`bridge_tls_cert_file`/`bridge_tls_key_file` on `nps`, `-tls_ca`/`-tls_server_name` on `npc`).
+  - Optional HMAC-SHA256 API authentication (`X-NPS-Signature`, `X-NPS-Timestamp`, `X-NPS-Nonce`, `X-NPS-Body-SHA256`) alongside legacy MD5 `auth_key` compatibility.
+  - Fail-closed SHA-256 verified self-updater (`nps update` / `npc update`) using a pure-stdlib tar-slip/symlink-safe extractor.
+- **Operations & Observability**:
+  - Graceful shutdown (`SIGTERM`/`SIGINT`), `SIGUSR1` live config reload (`allow_ports`), `/healthz` readiness probe, Prometheus `/metrics` endpoint, standard JSON array DB files (auto-migrating legacy `\n*#*` flat files), and race-tested E2E coverage (`go test -race`).
 
-## Quick start
+---
 
-### Installation
+## Features & Proxy Modes
 
-> [releases](https://github.com/Ning0v0/NPS_Rebuild/releases)
+- **Protocols**: `tcp`, `udp`, `http`/`https` domain reverse proxy (SNI passthrough or TLS termination with multi-cert SNI), `httpProxy`, `socks5` (TCP + UDP ASSOCIATE), `secret` (relay), `p2p` (NAT traversal with relay fallback), and `file` (local static server).
+- **Port Multiplexing (`lib/pmux`)**: Share a single port across bridge control traffic, HTTP proxy, HTTPS proxy, and the Web UI.
+- **Traffic & Access Controls**: Per-client bandwidth rate limiting, monthly/total flow quotas, max concurrent connections, max tunnels, basic auth, custom request headers/host rewrite, and TCP/HTTP health checks.
+- **Cross-Platform**: Prebuilt `nps` server and `npc` client archives for Linux (`amd64`, `386`, `arm64`, `arm`, `arm_v5/v6/v7`, `mips`, `mipsle`, `mips64`, `mips64le`), Windows (`amd64`, `386`, `arm64`), macOS (`amd64`, `arm64`), FreeBSD (`amd64`, `386`, `arm`, `arm64`), C shared library SDK (`npc_sdk.tar.gz`), and multi-arch Docker images.
 
-Download the corresponding system version, the server and client are separate.
+---
 
-### Server start
+## Quick Start
 
-After downloading the server compressed package, unzip it, and then enter the unzipped folder.
+### 1. Download Release Archives
 
-- execute installation command
+Download the server (`nps`) and client (`npc`) archives for your OS/architecture from [GitHub Releases](https://github.com/Ning0v0/NPS_Rebuild/releases), along with `checksums.txt` to verify SHA-256 digests:
 
-For linux、darwin ```sudo ./nps install```
+```bash
+sha256sum -c checksums.txt --ignore-missing
+```
 
-For windows, run cmd as administrator and enter the installation directory ```nps.exe install```
+### 2. Run the Server (`nps`)
 
-- default ports
+```bash
+tar -xzf linux_amd64_server.tar.gz
 
-The default configuration file of nps use 80，443，8080，8024 ports
+# Optional: install as a system service (/etc/nps on Linux/macOS, C:\Program Files\nps on Windows)
+sudo ./nps install
+sudo nps start
 
-80 and 443 ports for host mode default ports
+# Or run directly in foreground
+./nps
+```
 
-8080 for web management access port
+Default ports in `conf/nps.conf`:
+- `80` / `443`: HTTP / HTTPS reverse proxy
+- `8024`: Bridge port for `npc` client connections
+- `8080`: Web management UI (`http://<server-ip>:8080`)
 
-8024 for net bridge port, to communicate between server and client
+> **Production Security Checklist (`conf/nps.conf`)**:
+> 1. Change `web_username` and `web_password` from the sample `admin` / `123` defaults (bcrypt hashes are supported directly).
+> 2. Change or disable `public_vkey` (`123` by default) and set a custom 16-byte `auth_crypt_key` / strong `auth_key` if using the Web API.
+> 3. Enable HTTPS for the Web UI (`web_open_ssl=true` with your own certificate) and set `trusted_proxies` if deploying behind Nginx/Cloudflare.
+> 4. For `crypt=true` tunnels over untrusted networks, configure `bridge_tls_cert_file` & `bridge_tls_key_file` on `nps` and `-tls_ca` & `-tls_server_name` on `npc`.
 
-- start up
+### 3. Connect a Client (`npc`)
 
-For linux、darwin ```sudo nps start```
+```bash
+# Command-line vkey mode (copy the exact command from the Web UI client details)
+./npc -server=<server-ip>:8024 -vkey=<client-vkey> -type=tcp
 
-For windows, run cmd as administrator and enter the program directory ```nps.exe start```
+# With strict server TLS verification (recommended when bridge_tls_cert_file is set)
+./npc -server=<server-ip>:8024 -vkey=<client-vkey> -type=tcp -tls_ca=/path/to/ca.pem -tls_server_name=nps.example.com
 
-```After installation, the windows configuration file is located at C:\Program Files\nps, linux or darwin is located at /etc/nps```
+# Or configuration-file mode
+./npc -config=conf/npc.conf
+```
 
-**If you don't find it started successfully, you can check the log (Windows log files are located in the current running directory, linux and darwin are located in /var/log/nps.log).**
+### 4. Docker / GHCR
 
-- Access server IP:web service port (default is 8080).
-- Login with username and password (default is admin/123, must be modified when officially used).
-- Create a client.
+Multi-architecture images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry:
 
-### Client connection
-- Click the + sign in front of the client in web management and copy the startup command.
-- Execute the startup command, Linux can be executed directly, Windows will replace ./npc with npc.exe and execute it with cmd.
+```bash
+# Server (mount your customized conf/ directory to /conf)
+docker run -d --name nps --restart unless-stopped --net=host \
+  -v $(pwd)/conf:/conf \
+  ghcr.io/ning0v0/nps-rebuild:latest
 
+# Client (runs as non-root UID 65532)
+docker run -d --name npc --restart unless-stopped \
+  ghcr.io/ning0v0/npc-rebuild:latest \
+  -server=<server-ip>:8024 -vkey=<client-vkey> -type=tcp
+```
 
-If you need to register to the system service, you can check [Register to the system service](https://ehang-io.github.io/nps/#/use?id=注册到系统服务)
+---
 
-### Configuration
-- After the client connects, configure the corresponding penetration service in the web.
-- For more advanced usage, see [Complete Documentation](https://ehang-io.github.io/nps/)
+## Monitoring & API Authentication
 
-## Contribution
-- If you encounter a bug, you can submit it to the dev branch directly.
-- If you encounter a problem, you can feedback through the issue.
-- The project is under development, and there is still a lot of room for improvement. If you can contribute code, please submit PR to the dev branch.
-- If there is feedback on new features, you can feedback via issues or qq group.
+### Health & Prometheus Metrics
+- `GET /healthz`: Lightweight JSON readiness response (`status`, `version`, `clients_total`, `clients_online`, `tunnels_total`, `tunnels_running`, `hosts_total`).
+- `GET /metrics`: Prometheus text metrics. Accessible openly when `metrics_enabled=true` in `conf/nps.conf`, or when authenticated as an admin session / API key.
+
+### HMAC-SHA256 Web API Headers
+In addition to legacy MD5 `auth_key`, API requests support HMAC-SHA256 headers:
+- `X-NPS-Timestamp`: Unix timestamp in seconds (valid within `±20s`)
+- `X-NPS-Nonce` *(optional, ≤128 chars)*: Single-use replay-protection nonce (`60s` TTL)
+- `X-NPS-Body-SHA256` *(optional)*: Lowercase hex SHA-256 of raw request body
+- `X-NPS-Signature`: Lowercase hex `HMAC-SHA256(auth_key, payload)` where `payload` joins non-empty fields with `\n`:
+  `timestamp [\n nonce] \n METHOD \n path [\n body_sha256]`
+
+---
+
+## Building from Source
+
+Requires **Go 1.27+**:
+
+```bash
+# Build nps and npc binaries
+make build
+
+# Run go vet (including GUI package)
+make vet && go vet ./gui/...
+
+# Run full test suite with race detector
+go test -count=1 -race ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+
+# Run Go vulnerability check
+go run golang.org/x/vuln/cmd/govulncheck@latest ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+
+# Build all multi-platform release archives (pass BUILD_SDK=1 for C shared libraries)
+./build.assets.sh
+```
+
+Additional documentation is available in [`docs/`](docs/README.md).
+
+---
+
+## License
+
+Licensed under **GNU General Public License v3.0 (GPLv3)** — see [LICENSE](LICENSE) and [lib/mux/LICENSE](lib/mux/LICENSE).
