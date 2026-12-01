@@ -12,6 +12,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server"
 	beego "github.com/beego/beego/v2/server/web"
 )
@@ -160,6 +161,7 @@ func (s *BaseController) abortForbidden(msg string) {
 // Prepare validates authentication, CSRF tokens, and multi-user authorization.
 func (s *BaseController) Prepare() {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
+	s.Data["version"] = version.VERSION
 	controllerName, actionName := s.GetControllerAndAction()
 	if strings.HasSuffix(controllerName, "Controller") {
 		s.controllerName = strings.ToLower(controllerName[0 : len(controllerName)-len("Controller")])
@@ -249,6 +251,7 @@ func (s *BaseController) Prepare() {
 
 func (s *BaseController) display(tpl ...string) {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
+	s.Data["version"] = version.VERSION
 	var tplname string
 	if s.Data["menu"] == nil {
 		s.Data["menu"] = s.actionName
@@ -274,6 +277,7 @@ func (s *BaseController) display(tpl ...string) {
 
 func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
+	s.Data["version"] = version.VERSION
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
 }

@@ -43,11 +43,12 @@
 
 	function setchartlang (langobj,chartobj) {
 		if ( $.type (langobj) == 'string' ) return langobj;
-		if ( $.type (langobj) == 'chartobj' ) return false;
+		if ( $.type (chartobj) == 'undefined' || chartobj === null ) return false;
 		var flag = true;
-		for (key in langobj) {
+		for (var key in langobj) {
+			if (!Object.prototype.hasOwnProperty.call(langobj, key)) continue;
 			var item = key;
-			children = (chartobj.hasOwnProperty(item)) ? setchartlang (langobj[item],chartobj[item]) : setchartlang (langobj[item],undefined);
+			var children = (Object.prototype.hasOwnProperty.call(chartobj, item)) ? setchartlang (langobj[item],chartobj[item]) : setchartlang (langobj[item],undefined);
 			switch ($.type(children)) {
 				case 'string':
 					if ($.type(chartobj[item]) != 'string' ) continue;

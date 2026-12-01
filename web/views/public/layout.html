@@ -20,6 +20,21 @@
 
     <!-- Latest compiled and minified JavaScript -->
     <script src="{{.web_base_url}}/static/js/jquery-3.7.1.min.js"></script>
+    <script>
+        window.nps = { "web_base_url": {{.web_base_url}}, "csrf_token": {{.csrf_token}} };
+        if (window.jQuery) {
+            $.ajaxSetup({
+                beforeSend: function (xhr, settings) {
+                    if (!/^(GET|HEAD|OPTIONS|TRACE)$/i.test(settings.type)) {
+                        var token = $('meta[name="csrf-token"]').attr('content');
+                        if (token) {
+                            xhr.setRequestHeader('X-CSRF-Token', token);
+                        }
+                    }
+                }
+            });
+        }
+    </script>
     <script src="{{.web_base_url}}/static/js/popper.min.js"></script>
     <script src="{{.web_base_url}}/static/js/bootstrap.min.js"></script>
     <script src="{{.web_base_url}}/static/js/bootstrap-table.min.js"></script>
@@ -111,7 +126,7 @@
                 <ul class="nav navbar-top-links navbar-right">
                     <li>
                         <span class="m-r-sm text-muted welcome-message"><span langtag="word-welcome"></span>
-                        <a href="https://github.com/Ning0v0/NPS_Rebuild" langtag="application"></a></span>
+                        <a href="https://github.com/Ning0v0/NPS_Rebuild" langtag="application"></a> <span class="label label-primary">v{{.version}}</span></span>
                     </li>
                     <li>
                         <span class="btn-group dropdown">
@@ -137,36 +152,11 @@
             <div class="float-right">
                 <span langtag="word-readmore"></span> <strong><a href="https://github.com/Ning0v0/NPS_Rebuild" langtag="word-go"></a></strong>
             </div>
-            <div><strong langtag="word-copyright"></strong> <span langtag="application"></span> &copy; 2018-2026</div>
+            <div><strong langtag="word-copyright"></strong> <span langtag="application"></span> v{{.version}} &copy; 2018-2026</div>
         </div>
     </div>
 </div>
 
 </body>
 </html>
-
-<script>
-    window.nps = { "web_base_url": {{.web_base_url}}, "csrf_token": {{.csrf_token}} }
-    if (window.jQuery) {
-        $.ajaxSetup({
-            beforeSend: function (xhr, settings) {
-                if (!/^(GET|HEAD|OPTIONS|TRACE)$/i.test(settings.type)) {
-                    var token = $('meta[name="csrf-token"]').attr('content');
-                    if (token) {
-                        xhr.setRequestHeader('X-CSRF-Token', token);
-                    }
-                }
-            }
-        });
-    }
-/*     googleTranslateElementInit()
-    
-     function googleTranslateElementInit() {
-         new google.translate.TranslateElement({
-             layout: google.translate.TranslateElement.InlineLayout.HORIZONTAL
-         }, 'wrapper');
-     }
-*/
-</script>
-{{/*<script src="http://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>*/}}
 

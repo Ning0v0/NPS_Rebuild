@@ -51,6 +51,7 @@
                 <div class="ibox-title">
                     <h5 langtag="word-configurationinformation"></h5>
                     <div class="ibox-tools">
+                        <span class="label label-info">v{{.data.version}}</span>
                         <a class="collapse-link">
                             <i class="fa fa-chevron-up"></i>
                         </a>
@@ -62,6 +63,16 @@
                 </div>
                 <div class="ibox-content no-padding">
                     <ul class="list-group">
+                        <li class="list-group-item">
+                            <div class="row">
+                                <div class="col-sm-6">
+                                    <strong langtag="word-serverversion"></strong>
+                                </div>
+                                <div class="col-sm-6 text-right">
+                                    <strong>v{{.data.version}}</strong>
+                                </div>
+                            </div>
+                        </li>
                         <li class="list-group-item">
                             <div class="row">
                                 <div class="col-sm-6">
@@ -139,16 +150,6 @@
                                 </div>
                                 <div class="col-sm-6 text-right">
                                     <strong>{{.data.serverIp}}</strong>
-                                </div>
-                            </div>
-                        </li>
-                        <li class="list-group-item ">
-                            <div class="row">
-                                <div class="col-sm-6">
-                                    <strong langtag="word-serverversion"></strong>
-                                </div>
-                                <div class="col-sm-6 text-right">
-                                    <strong>{{.data.version}}</strong>
                                 </div>
                             </div>
                         </li>

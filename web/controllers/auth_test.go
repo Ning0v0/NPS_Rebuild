@@ -17,6 +17,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	"github.com/Ning0v0/NPS_Rebuild/web/routers"
@@ -920,5 +921,84 @@ func TestRoutersInitBeforeSessionConfigDoesNotPanicOnDashboard(t *testing.T) {
 	outRR := doReq(http.MethodGet, "/login/out", nil, cookies, nil)
 	if outRR.Code != http.StatusFound {
 		t.Fatalf("expected 302 redirect on /login/out, got %d", outRR.Code)
+	}
+}
+
+func TestWebUIChartsTablesVersionAndStaticAssets(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+`)
+
+	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, nil)
+	if loginRR.Code != http.StatusOK {
+		t.Fatalf("admin login failed: %d", loginRR.Code)
+	}
+	cookies := loginRR.Result().Cookies()
+
+	// 1. Dashboard shows Server version prominently and initializes CSRF/window.nps before </body>
+	dashRR := doReq(http.MethodGet, "/index/index", nil, cookies, nil)
+	if dashRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /index/index, got %d", dashRR.Code)
+	}
+	dashBody := dashRR.Body.String()
+	expectedVer := "v" + version.VERSION
+	if !strings.Contains(dashBody, expectedVer) {
+		t.Fatalf("expected dashboard HTML to contain version %q", expectedVer)
+	}
+	if strings.Contains(dashBody, "<no value>") {
+		t.Fatalf("dashboard HTML contains unresolved <no value> template placeholder")
+	}
+	ajaxIdx := strings.Index(dashBody, "$.ajaxSetup")
+	headEndIdx := strings.Index(dashBody, "</head>")
+	if ajaxIdx < 0 || headEndIdx < 0 || ajaxIdx > headEndIdx {
+		t.Fatalf("expected $.ajaxSetup in <head> before </head> so inline table scripts carry CSRF headers (ajax=%d, headEnd=%d)", ajaxIdx, headEndIdx)
+	}
+
+	// 2. Table pages keep escape: true for row XSS protection while setting escapeTitle: false
+	//    so bootstrap-table >=1.20 renders <span langtag="..."> column headers as HTML.
+	for _, path := range []string{"/client/list", "/index/hostlist", "/index/tcp"} {
+		rr := doReq(http.MethodGet, path, nil, cookies, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 on %s, got %d", path, rr.Code)
+		}
+		body := rr.Body.String()
+		if !strings.Contains(body, "escape: true") {
+			t.Fatalf("%s missing escape: true", path)
+		}
+		if !strings.Contains(body, "escapeTitle: false") {
+			t.Fatalf("%s missing escapeTitle: false (column header langtag spans will escape literally)", path)
+		}
+		tableIdx := strings.Index(body, ".bootstrapTable(")
+		setupIdx := strings.Index(body, "$.ajaxSetup")
+		if setupIdx < 0 || tableIdx < 0 || setupIdx > tableIdx {
+			t.Fatalf("%s initializes bootstrapTable before $.ajaxSetup (setup=%d, table=%d)", path, setupIdx, tableIdx)
+		}
+	}
+
+	// 3. Static JS/CSS regression checks: setchartlang type check and offline-clean style.css
+	langJSBytes, err := os.ReadFile(filepath.Join("..", "static", "js", "language.js"))
+	if err != nil {
+		t.Fatalf("read language.js: %v", err)
+	}
+	langJS := string(langJSBytes)
+	if strings.Contains(langJS, "== 'chartobj'") {
+		t.Fatalf("language.js still contains broken $.type(langobj) == 'chartobj' check")
+	}
+	if !strings.Contains(langJS, "$.type (chartobj) == 'undefined'") {
+		t.Fatalf("language.js missing undefined guard in setchartlang")
+	}
+
+	styleCSSBytes, err := os.ReadFile(filepath.Join("..", "static", "css", "style.css"))
+	if err != nil {
+		t.Fatalf("read style.css: %v", err)
+	}
+	if strings.Contains(string(styleCSSBytes), "fonts.googleapis.com") {
+		t.Fatalf("style.css still imports external fonts.googleapis.com blocked by CSP")
 	}
 }
