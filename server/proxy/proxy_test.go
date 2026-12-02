@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 )
 
@@ -88,8 +90,8 @@ func TestHTTPReverseProxyAuthBodyAndSafeCache(t *testing.T) {
 	})
 
 	srv := NewHttp(nil, nil, 0, 0, true, 32, true)
-	srv.bridge = dialBridge{}
-	srv.errorContent = []byte("custom 404")
+	srv.Bridge = dialBridge{}
+	srv.ErrorContent = []byte("custom 404")
 	handler := srv.NewServer(0, "http").Handler
 
 	// 1. Unknown host -> 404 error page
@@ -194,7 +196,7 @@ func TestSocks5BindUnsupportedAndReplyIPv6(t *testing.T) {
 		Target: &file.Target{},
 		Flow:   &file.Flow{},
 	})
-	go srv.handleConn(c2)
+	go srv.HandleConn(c2)
 
 	// SOCKS5 greeting (no-auth) + BIND command (2)
 	_, _ = c1.Write([]byte{5, 1, 0})
@@ -291,7 +293,7 @@ func TestHTTPCacheCookieBypassWildcardIsolationAndHopByHop(t *testing.T) {
 	})
 
 	hs := NewHttp(nil, nil, 0, 0, true, 16, false)
-	hs.bridge = dialBridge{}
+	hs.Bridge = dialBridge{}
 
 	// 1. Authenticated request with Cookie must NOT be cached or served to anonymous user
 	reqCookie := httptest.NewRequest(http.MethodGet, "http://a.wild.test/profile", nil)
@@ -363,7 +365,7 @@ func TestSOCKS5EmptyMultiAccountFallsBackToClientCnfAndRejectsUnOfferedMethod(t 
 	s1, c1 := net.Pipe()
 	done1 := make(chan struct{})
 	go func() {
-		srv.handleConn(s1)
+		srv.HandleConn(s1)
 		close(done1)
 	}()
 	_, _ = c1.Write([]byte{5, 1, 0})
@@ -470,7 +472,7 @@ func TestDisabledClientBlockedAndReverseProxyRewriteHeaders(t *testing.T) {
 	})
 
 	hsNoOrigin := NewHttp(nil, nil, 0, 0, false, 0, false)
-	hsNoOrigin.bridge = dialBridge{}
+	hsNoOrigin.Bridge = dialBridge{}
 	req1 := httptest.NewRequest(http.MethodGet, "http://xff.test/", nil)
 	req1.RemoteAddr = "198.51.100.10:4444"
 	hsNoOrigin.handleProxyRequest(httptest.NewRecorder(), req1, "http")
@@ -479,7 +481,7 @@ func TestDisabledClientBlockedAndReverseProxyRewriteHeaders(t *testing.T) {
 	}
 
 	hsOrigin := NewHttp(nil, nil, 0, 0, false, 0, true)
-	hsOrigin.bridge = dialBridge{}
+	hsOrigin.Bridge = dialBridge{}
 	req2 := httptest.NewRequest(http.MethodGet, "http://xff.test/", nil)
 	req2.RemoteAddr = "198.51.100.10:4444"
 	hsOrigin.handleProxyRequest(httptest.NewRecorder(), req2, "http")
@@ -520,7 +522,7 @@ func TestHTTPHeadDoesNotPoisonGetCacheAndSSEBypassesCache(t *testing.T) {
 	})
 
 	hs := NewHttp(nil, nil, 0, 0, true, 16, false)
-	hs.bridge = dialBridge{}
+	hs.Bridge = dialBridge{}
 
 	// 1. Send HEAD first, then GET -> GET must still receive full body (not poisoned 0 bytes!)
 	hs.handleProxyRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "http://cachehead.test/file.txt", nil), "http")
@@ -556,7 +558,7 @@ func TestHTTPHeadDoesNotPoisonGetCacheAndSSEBypassesCache(t *testing.T) {
 		Target:   &file.Target{TargetStr: strings.TrimPrefix(bOrigin.URL, "http://")},
 	})
 	hsProto := NewHttp(nil, nil, 0, 0, false, 0, true)
-	hsProto.bridge = dialBridge{}
+	hsProto.Bridge = dialBridge{}
 	hsProto.handleProxyRequest(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://proto.test/", nil), "https")
 	if gotProto != "https" || gotXFH != "proto.test" {
 		t.Fatalf("expected X-Forwarded-Proto=https & X-Forwarded-Host=proto.test, got %q / %q", gotProto, gotXFH)
@@ -571,7 +573,7 @@ func TestHTTPHeadDoesNotPoisonGetCacheAndSSEBypassesCache(t *testing.T) {
 	sp1, cp1 := net.Pipe()
 	doneS5 := make(chan struct{})
 	go func() {
-		s5.handleConn(sp1)
+		s5.HandleConn(sp1)
 		close(doneS5)
 	}()
 	_, _ = cp1.Write([]byte{5, 1, 0})
@@ -633,7 +635,7 @@ func TestHTTPAndUDPProxyNilSafetyAndMultiTarget(t *testing.T) {
 		Target:   &file.Target{TargetStr: "127.0.0.1:80"},
 	})
 	hs := NewHttp(nil, nil, 0, 0, false, 0, false)
-	hs.bridge = dialBridge{}
+	hs.Bridge = dialBridge{}
 	rrNil := httptest.NewRecorder()
 	hs.handleProxyRequest(rrNil, httptest.NewRequest(http.MethodGet, "http://nilcli.test/", nil), "http")
 	if rrNil.Code != http.StatusBadGateway {
@@ -720,4 +722,73 @@ func TestHTTPAndUDPProxyNilSafetyAndMultiTarget(t *testing.T) {
 	}
 	_ = udpSrv.Close()
 	<-doneUDP
+}
+
+func TestHttpOrTLSListenerPeeksTLSAndPlainHTTP(t *testing.T) {
+	tmp := t.TempDir()
+	certPath := filepath.Join(tmp, "web.pem")
+	keyPath := filepath.Join(tmp, "web.key")
+	cert, generated, err := crypt.EnsureWebTLSCert(certPath, keyPath, []string{"127.0.0.1"})
+	if err != nil || !generated {
+		t.Fatalf("EnsureWebTLSCert: generated=%v err=%v", generated, err)
+	}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	wrapped := newHttpOrTLSListener(rawLn, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	defer wrapped.Close()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil {
+				w.Header().Set("Location", "https://"+r.Host+r.URL.RequestURI())
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			_, _ = w.Write([]byte("https-ok"))
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		_ = srv.Serve(wrapped)
+	}()
+	defer srv.Close()
+
+	addr := rawLn.Addr().String()
+
+	// 1. HTTPS client gets 200 "https-ok"
+	httpsClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	respHTTPS, err := httpsClient.Get("https://" + addr + "/login/index")
+	if err != nil {
+		t.Fatalf("HTTPS GET failed: %v", err)
+	}
+	bodyHTTPS, _ := io.ReadAll(respHTTPS.Body)
+	_ = respHTTPS.Body.Close()
+	if respHTTPS.StatusCode != http.StatusOK || string(bodyHTTPS) != "https-ok" {
+		t.Fatalf("expected 200 https-ok, got %d %q", respHTTPS.StatusCode, string(bodyHTTPS))
+	}
+
+	// 2. Plain HTTP client gets 308 redirect (never served app content over HTTP)
+	plainClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	respHTTP, err := plainClient.Get("http://" + addr + "/login/index")
+	if err != nil {
+		t.Fatalf("plain HTTP GET failed: %v", err)
+	}
+	_ = respHTTP.Body.Close()
+	if respHTTP.StatusCode != http.StatusPermanentRedirect || respHTTP.Header.Get("Location") != "https://"+addr+"/login/index" {
+		t.Fatalf("expected 308 redirect to https://%s/login/index, got %d loc=%q", addr, respHTTP.StatusCode, respHTTP.Header.Get("Location"))
+	}
 }

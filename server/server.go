@@ -620,9 +620,17 @@ func GetDashboardData() map[string]interface{} {
 	data["io_send"], data["io_recv"] = sampleNetIORates()
 	snapshots := tool.GetServerStatusSnapshots()
 	if len(snapshots) >= 10 {
-		fg := len(snapshots) / 10
-		for i := 0; i <= 9; i++ {
-			data["sys"+strconv.Itoa(i+1)] = snapshots[i*fg]
+		start := len(snapshots) - 10
+		for i := 0; i < 10; i++ {
+			data["sys"+strconv.Itoa(i+1)] = snapshots[start+i]
+		}
+	} else if len(snapshots) > 0 {
+		pad := 10 - len(snapshots)
+		for i := 0; i < pad; i++ {
+			data["sys"+strconv.Itoa(i+1)] = emptySysSnapshot()
+		}
+		for i, snap := range snapshots {
+			data["sys"+strconv.Itoa(pad+i+1)] = snap
 		}
 	} else {
 		for i := 0; i <= 9; i++ {

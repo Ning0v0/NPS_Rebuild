@@ -13,7 +13,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	nps_mux "github.com/Ning0v0/NPS_Rebuild/lib/mux"
-	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
+	"github.com/Ning0v0/NPS_Rebuild/lib/proxy"
 	"github.com/beego/beego/v2/core/logs"
 	kcp "github.com/xtaci/kcp-go/v5"
 )

@@ -2,6 +2,7 @@ package controllers_test
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
@@ -36,6 +38,7 @@ func setupTestWebApp(t *testing.T, confBody string) string {
 	if err := os.WriteFile(confPath, []byte(confBody), 0600); err != nil {
 		t.Fatalf("write conf: %v", err)
 	}
+	common.SetActiveConfigPath(confPath)
 	if err := beego.LoadAppConfig("ini", confPath); err != nil {
 		t.Fatalf("LoadAppConfig: %v", err)
 	}
@@ -75,6 +78,14 @@ func setupTestWebApp(t *testing.T, confBody string) string {
 }
 
 func doReq(method, target string, form url.Values, cookies []*http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
+	return doReqWithTLS(method, target, form, cookies, headers, true, "127.0.0.1:12345")
+}
+
+func doPlainHTTPReq(method, target string, form url.Values, cookies []*http.Cookie, headers map[string]string, remoteAddr string) *httptest.ResponseRecorder {
+	return doReqWithTLS(method, target, form, cookies, headers, false, remoteAddr)
+}
+
+func doReqWithTLS(method, target string, form url.Values, cookies []*http.Cookie, headers map[string]string, useTLS bool, remoteAddr string) *httptest.ResponseRecorder {
 	var bodyReader *strings.Reader
 	if form != nil {
 		bodyReader = strings.NewReader(form.Encode())
@@ -82,7 +93,10 @@ func doReq(method, target string, form url.Values, cookies []*http.Cookie, heade
 		bodyReader = strings.NewReader("")
 	}
 	req := httptest.NewRequest(method, target, bodyReader)
-	req.RemoteAddr = "127.0.0.1:12345"
+	req.RemoteAddr = remoteAddr
+	if useTLS {
+		req.TLS = &tls.ConnectionState{}
+	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -1085,5 +1099,238 @@ web_password = adminpass
 	}, cookies, csrf)
 	if !strings.Contains(rrHostDup.Body.String(), `"status": 0`) && !strings.Contains(rrHostDup.Body.String(), `"status":0`) {
 		t.Fatalf("expected normalized location conflict on second addhost, got: %s", rrHostDup.Body.String())
+	}
+}
+
+func TestMandatoryHTTPSEnforcementAndTrustedProxy(t *testing.T) {
+	// 1. Direct TLS mode (web_open_ssl=true or unset) rejects unencrypted login/API and redirects GET to https://
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+web_open_ssl = true
+`)
+	getLogin := doPlainHTTPReq(http.MethodGet, "http://nps.example.com:8080/login/index", nil, nil, nil, "198.51.100.10:4000")
+	if getLogin.Code != http.StatusPermanentRedirect || getLogin.Header().Get("Location") != "https://nps.example.com:8080/login/index" {
+		t.Fatalf("expected 308 redirect to https:// on plain HTTP GET, got %d loc=%q", getLogin.Code, getLogin.Header().Get("Location"))
+	}
+
+	postLogin := doPlainHTTPReq(http.MethodPost, "http://nps.example.com:8080/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, nil, "198.51.100.10:4001")
+	if postLogin.Code != http.StatusUpgradeRequired || len(postLogin.Result().Cookies()) > 0 {
+		t.Fatalf("expected 426 and no session cookie on plain HTTP POST /login/verify, got %d cookies=%v body=%s", postLogin.Code, postLogin.Result().Cookies(), postLogin.Body.String())
+	}
+
+	postAuthKey := doPlainHTTPReq(http.MethodPost, "/auth/getauthkey", nil, nil, nil, "198.51.100.10:4002")
+	if postAuthKey.Code != http.StatusUpgradeRequired {
+		t.Fatalf("expected 426 on plain HTTP POST /auth/getauthkey, got %d", postAuthKey.Code)
+	}
+
+	httpsLogin := doReq(http.MethodGet, "/login/index", nil, nil, nil)
+	if httpsLogin.Code != http.StatusOK || httpsLogin.Header().Get("Strict-Transport-Security") == "" {
+		t.Fatalf("expected 200 with HSTS header over HTTPS, got %d", httpsLogin.Code)
+	}
+
+	// 2. Trusted reverse-proxy mode (web_open_ssl=false + trusted_proxies)
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+web_open_ssl = false
+trusted_proxies = 10.0.0.0/8
+`)
+	// Untrusted client spoofing X-Forwarded-Proto: https must be rejected
+	spoofed := doPlainHTTPReq(http.MethodGet, "/login/index", nil, nil, map[string]string{
+		"X-Forwarded-Proto": "https",
+	}, "198.51.100.55:9000")
+	if spoofed.Code != http.StatusUpgradeRequired {
+		t.Fatalf("expected 426 for untrusted peer spoofing X-Forwarded-Proto: https, got %d", spoofed.Code)
+	}
+
+	// Trusted proxy WITHOUT X-Forwarded-Proto: https must be rejected (no plain HTTP)
+	proxyPlain := doPlainHTTPReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, map[string]string{
+		"X-Forwarded-Proto": "http",
+	}, "10.0.0.5:9001")
+	if proxyPlain.Code != http.StatusUpgradeRequired {
+		t.Fatalf("expected 426 when trusted proxy forwards plain HTTP, got %d", proxyPlain.Code)
+	}
+
+	// Trusted proxy WITH X-Forwarded-Proto: https succeeds
+	proxyHTTPS := doPlainHTTPReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, map[string]string{
+		"X-Forwarded-Proto": "https",
+	}, "10.0.0.5:9002")
+	if proxyHTTPS.Code != http.StatusOK || !strings.Contains(proxyHTTPS.Body.String(), `"status":1`) && !strings.Contains(proxyHTTPS.Body.String(), `"status": 1`) {
+		t.Fatalf("expected 200 login via trusted HTTPS reverse proxy, got %d %s", proxyHTTPS.Code, proxyHTTPS.Body.String())
+	}
+}
+
+func TestAdminChangePasswordAndPersistence(t *testing.T) {
+	tmp := setupTestWebApp(t, `# NPS Server Config
+appname = nps
+runmode = dev
+web_username = admin
+web_password = oldpass123
+allow_user_login = true
+auth_key = api_secret_change_pass
+`)
+	confPath := filepath.Join(tmp, "conf", "nps.conf")
+
+	// Non-admin user must be forbidden from /index/changepassword
+	aliceHash, _ := crypt.HashPassword("alicepass1")
+	alice := &file.Client{Id: 10, VerifyKey: "vk-cp-10", Status: true, WebUserName: "alice", WebPassword: aliceHash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(alice)
+	defer alice.Rate.Stop()
+
+	aliceLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"alice"}, "password": {"alicepass1"}}, nil, nil)
+	aliceCookies := aliceLogin.Result().Cookies()
+	alicePage := doReq(http.MethodGet, "/index/index", nil, aliceCookies, nil)
+	mAlice := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(alicePage.Body.String())
+	aliceCSRF := map[string]string{"X-CSRF-Token": mAlice[1]}
+
+	if rr := doReq(http.MethodGet, "/index/changepassword", nil, aliceCookies, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin GET /index/changepassword, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/index/changepassword", url.Values{
+		"old_password":     {"oldpass123"},
+		"new_password":     {"pwned123"},
+		"confirm_password": {"pwned123"},
+	}, aliceCookies, aliceCSRF); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin POST /index/changepassword, got %d", rr.Code)
+	}
+
+	// API key caller must NOT be allowed to change web admin password
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	apiSig := crypt.HmacSha256("api_secret_change_pass", ts+"\nPOST\n/index/changepassword")
+	if rr := doReq(http.MethodPost, "/index/changepassword", url.Values{
+		"old_password":     {"oldpass123"},
+		"new_password":     {"pwned123"},
+		"confirm_password": {"pwned123"},
+	}, nil, map[string]string{"X-NPS-Signature": apiSig, "X-NPS-Timestamp": ts}); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for API-authed POST /index/changepassword, got %d", rr.Code)
+	}
+
+	// Admin logs in
+	adminLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"oldpass123"}}, nil, nil)
+	adminCookies := adminLogin.Result().Cookies()
+	cpPage := doReq(http.MethodGet, "/index/changepassword", nil, adminCookies, nil)
+	if cpPage.Code != http.StatusOK || !strings.Contains(cpPage.Body.String(), "/index/changepassword") {
+		t.Fatalf("expected 200 on admin GET /index/changepassword, got %d", cpPage.Code)
+	}
+	mAdmin := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(cpPage.Body.String())
+	adminCSRF := map[string]string{"X-CSRF-Token": mAdmin[1]}
+
+	// Wrong current password rejected
+	wrongOld := doReq(http.MethodPost, "/index/changepassword", url.Values{
+		"old_password":     {"wrongpass"},
+		"new_password":     {"newStrong!99"},
+		"confirm_password": {"newStrong!99"},
+	}, adminCookies, adminCSRF)
+	if !strings.Contains(wrongOld.Body.String(), "incorrect") {
+		t.Fatalf("expected current password error, got %s", wrongOld.Body.String())
+	}
+
+	// Short password rejected
+	shortNew := doReq(http.MethodPost, "/index/changepassword", url.Values{
+		"old_password":     {"oldpass123"},
+		"new_password":     {"12345"},
+		"confirm_password": {"12345"},
+	}, adminCookies, adminCSRF)
+	if !strings.Contains(shortNew.Body.String(), "at least 6") {
+		t.Fatalf("expected minimum password length rejection, got %s", shortNew.Body.String())
+	}
+
+	// Valid change succeeds, writes bcrypt hash to nps.conf while preserving comments, and destroys old session
+	okResp := doReq(http.MethodPost, "/index/changepassword", url.Values{
+		"old_password":     {"oldpass123"},
+		"new_password":     {"NewStrongPass!2026"},
+		"confirm_password": {"NewStrongPass!2026"},
+	}, adminCookies, adminCSRF)
+	if !strings.Contains(okResp.Body.String(), `"status": 1`) && !strings.Contains(okResp.Body.String(), `"status":1`) {
+		t.Fatalf("expected change password success, got %s", okResp.Body.String())
+	}
+
+	savedBytes, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("read nps.conf: %v", err)
+	}
+	savedConf := string(savedBytes)
+	if !strings.Contains(savedConf, "# NPS Server Config") || strings.Contains(savedConf, "NewStrongPass!2026") || !strings.Contains(savedConf, "web_password=$2a$") && !strings.Contains(savedConf, "web_password=$2b$") {
+		t.Fatalf("unexpected saved nps.conf content:\n%s", savedConf)
+	}
+
+	// Old session invalidated
+	if afterRR := doReq(http.MethodGet, "/index/index", nil, adminCookies, nil); afterRR.Code != http.StatusFound {
+		t.Fatalf("expected old session invalidated after password change (302), got %d", afterRR.Code)
+	}
+	// Old password fails; new password logs in cleanly
+	oldLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"oldpass123"}}, nil, nil)
+	if !strings.Contains(oldLogin.Body.String(), `"status":0`) && !strings.Contains(oldLogin.Body.String(), `"status": 0`) {
+		t.Fatalf("old password should fail after change: %s", oldLogin.Body.String())
+	}
+	newLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"NewStrongPass!2026"}}, nil, nil)
+	if !strings.Contains(newLogin.Body.String(), `"status":1`) && !strings.Contains(newLogin.Body.String(), `"status": 1`) {
+		t.Fatalf("new password login failed: %s", newLogin.Body.String())
+	}
+}
+
+func TestDynamicSystemInfoEndpoint(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_user_login = true
+`)
+	aliceHash, _ := crypt.HashPassword("alicepass1")
+	alice := &file.Client{Id: 12, VerifyKey: "vk-sys-12", Status: true, WebUserName: "alice", WebPassword: aliceHash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(alice)
+	defer alice.Rate.Stop()
+
+	// Unauthenticated AJAX request gets 401
+	unauth := doReq(http.MethodGet, "/index/systeminfo", nil, nil, map[string]string{"X-Requested-With": "XMLHttpRequest"})
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /index/systeminfo, got %d", unauth.Code)
+	}
+
+	// Admin gets live system metrics JSON
+	adminLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"adminpass"}}, nil, nil)
+	adminCookies := adminLogin.Result().Cookies()
+	sysRR := doReq(http.MethodGet, "/index/systeminfo", nil, adminCookies, nil)
+	if sysRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 on admin /index/systeminfo, got %d", sysRR.Code)
+	}
+	var sysPayload map[string]interface{}
+	if err := json.Unmarshal(sysRR.Body.Bytes(), &sysPayload); err != nil {
+		t.Fatalf("invalid systeminfo JSON: %v", err)
+	}
+	for _, key := range []string{"version", "cpu", "virtual_mem", "load", "tcp", "udp", "io_send", "io_recv", "sys1", "sys10"} {
+		if _, ok := sysPayload[key]; !ok {
+			t.Fatalf("systeminfo response missing %q", key)
+		}
+	}
+
+	// Non-admin user gets scoped dashboard metrics without host load/CPU leakage
+	aliceLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"alice"}, "password": {"alicepass1"}}, nil, nil)
+	aliceCookies := aliceLogin.Result().Cookies()
+	aliceSys := doReq(http.MethodGet, "/index/systeminfo", nil, aliceCookies, nil)
+	if aliceSys.Code != http.StatusOK {
+		t.Fatalf("expected 200 on user /index/systeminfo, got %d", aliceSys.Code)
+	}
+	var userPayload map[string]interface{}
+	if err := json.Unmarshal(aliceSys.Body.Bytes(), &userPayload); err != nil {
+		t.Fatalf("invalid user systeminfo JSON: %v", err)
+	}
+	if userPayload["load"] != "{}" || userPayload["clientCount"] != float64(1) {
+		t.Fatalf("unexpected non-admin systeminfo payload: %v", userPayload)
 	}
 }

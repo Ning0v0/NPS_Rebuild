@@ -18,6 +18,8 @@ type CommonConfig struct {
 	ProxyUrl         string
 	Client           *file.Client
 	DisconnectTime   int
+	TlsCAFile        string
+	TlsServerName    string
 }
 
 type LocalServer struct {
@@ -88,7 +90,7 @@ func NewConfig(path string) (c *Config, err error) {
 		}
 		switch title {
 		case "[common]":
-			c.CommonConfig = dealCommon(nowContent)
+			c.CommonConfig = dealCommon(nowContent, filepath.Dir(path))
 		default:
 			if sectionHasKey(nowContent, "host") {
 				h := dealHost(nowContent)
@@ -143,7 +145,7 @@ func splitKeyValue(line string) (string, string, bool) {
 	return k, strings.TrimSpace(parts[1]), true
 }
 
-func dealCommon(s string) *CommonConfig {
+func dealCommon(s string, baseDir ...string) *CommonConfig {
 	c := &CommonConfig{Tp: "tcp"}
 	c.Client = file.NewClient("", true, true)
 	c.Client.Cnf = new(file.Config)
@@ -187,6 +189,17 @@ func dealCommon(s string) *CommonConfig {
 			common.InitPProfFromArg(val)
 		case "disconnect_timeout":
 			c.DisconnectTime = nonNegativeConfigInt(common.GetIntNoErrByStr(val))
+		case "tls_ca":
+			caPath := val
+			if caPath != "" && !common.FileExists(caPath) && len(baseDir) > 0 && baseDir[0] != "" && !filepath.IsAbs(caPath) {
+				candidate := filepath.Join(baseDir[0], caPath)
+				if common.FileExists(candidate) {
+					caPath = candidate
+				}
+			}
+			c.TlsCAFile = caPath
+		case "tls_server_name":
+			c.TlsServerName = val
 		}
 	}
 	return c

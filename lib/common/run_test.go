@@ -1,0 +1,41 @@
+package common
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestUpdateConfigKeyPreservesCommentsAndDeduplicates(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "nps.conf")
+	orig := "# top comment\nweb_username=admin\n#web_password=commented\nweb_password = old\nweb_password=dup\n"
+	if err := os.WriteFile(cfgPath, []byte(orig), 0600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := UpdateConfigKey(cfgPath, "web_password", "$2a$10$hashvalue"); err != nil {
+		t.Fatalf("UpdateConfigKey: %v", err)
+	}
+	gotBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	got := string(gotBytes)
+	if !strings.Contains(got, "# top comment") || !strings.Contains(got, "#web_password=commented") {
+		t.Fatalf("comments lost:\n%s", got)
+	}
+	if strings.Count(got, "\nweb_password=") != 1 || !strings.Contains(got, "web_password=$2a$10$hashvalue") {
+		t.Fatalf("unexpected web_password lines:\n%s", got)
+	}
+	if err := UpdateConfigKey(cfgPath, "new_key", "val"); err != nil {
+		t.Fatalf("UpdateConfigKey append: %v", err)
+	}
+	gotBytes2, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(gotBytes2), "new_key=val") {
+		t.Fatalf("expected appended new_key=val:\n%s", string(gotBytes2))
+	}
+	if err := UpdateConfigKey(cfgPath, "web_password", "bad\nline"); err == nil {
+		t.Fatal("expected newline in config value to be rejected")
+	}
+}

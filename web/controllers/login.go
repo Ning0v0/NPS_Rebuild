@@ -19,6 +19,13 @@ type LoginController struct {
 	beego.Controller
 }
 
+func (self *LoginController) Prepare() {
+	if !IsRequestHTTPS(self.Ctx.Request) {
+		rejectInsecureHTTP(&self.Controller)
+		return
+	}
+}
+
 const (
 	maxTrackedLoginIPs   = 10000
 	maxRegisterPerIPHour = 5

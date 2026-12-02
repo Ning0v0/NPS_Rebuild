@@ -68,13 +68,13 @@ sudo nps start
 Default ports in `conf/nps.conf`:
 - `80` / `443`: HTTP / HTTPS reverse proxy
 - `8024`: Bridge port for `npc` client connections
-- `8080`: Web management UI (`http://<server-ip>:8080`)
+- `8080`: Web management UI (`https://<server-ip>:8080`, HTTPS mandatory; unencrypted HTTP login/API requests are rejected and HTTP `GET` redirects to HTTPS)
 
 > **Production Security Checklist (`conf/nps.conf`)**:
-> 1. Change `web_username` and `web_password` from the sample `admin` / `123` defaults (bcrypt hashes are supported directly).
+> 1. Change `web_username` and `web_password` from the sample `admin` / `123` defaults (via `Change Password` in the admin Web UI or by placing a bcrypt hash in `conf/nps.conf`).
 > 2. Change or disable `public_vkey` (`123` by default) and set a custom 16-byte `auth_crypt_key` / strong `auth_key` if using the Web API.
-> 3. Enable HTTPS for the Web UI (`web_open_ssl=true` with your own certificate) and set `trusted_proxies` if deploying behind Nginx/Cloudflare.
-> 4. For `crypt=true` tunnels over untrusted networks, configure `bridge_tls_cert_file` & `bridge_tls_key_file` on `nps` and `-tls_ca` & `-tls_server_name` on `npc`.
+> 3. Replace the auto-generated/bundled Web TLS certificate (`web_cert_file` / `web_key_file`) with a trusted certificate (or set `web_open_ssl=false` with `trusted_proxies` if deploying behind an HTTPS reverse proxy such as Nginx/Cloudflare).
+> 4. For `crypt=true` tunnels over untrusted networks, configure `bridge_tls_cert_file` & `bridge_tls_key_file` on `nps` and `-tls_ca` & `-tls_server_name` (or `tls_ca` / `tls_server_name` in `npc.conf`) on `npc`.
 
 ### 3. Connect a Client (`npc`)
 

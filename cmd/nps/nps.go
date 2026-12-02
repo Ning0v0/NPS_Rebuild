@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/Ning0v0/NPS_Rebuild/appinit"
+
 	"encoding/json"
 	"flag"
 	"log"
@@ -30,6 +32,10 @@ import (
 	"github.com/kardianos/service"
 )
 
+func init() {
+	appinit.RestoreStderr()
+}
+
 var (
 	level        string
 	ver          = flag.Bool("version", false, "show current version")
@@ -53,10 +59,12 @@ func main() {
 			_ = flag.CommandLine.Parse(flag.Args()[1:])
 		}
 	}
-	if err := beego.LoadAppConfig("ini", filepath.Join(common.GetRunPath(), "conf", "nps.conf")); err != nil {
+	confPath := filepath.Join(common.GetRunPath(), "conf", "nps.conf")
+	common.SetActiveConfigPath(confPath)
+	if err := beego.LoadAppConfig("ini", confPath); err != nil {
 		log.Fatalln("load config file error", err.Error())
 	}
-	common.InitPProfFromFile()
+	tool.InitPProfFromFile()
 	level = *logLevelFlag
 	if level == "" {
 		level = beego.AppConfig.DefaultString("log_level", "")

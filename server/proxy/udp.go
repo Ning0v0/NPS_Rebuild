@@ -35,20 +35,20 @@ type UdpModeServer struct {
 
 func NewUdpModeServer(bridge NetBridge, task *file.Tunnel) *UdpModeServer {
 	s := new(UdpModeServer)
-	s.bridge = bridge
-	s.task = task
+	s.Bridge = bridge
+	s.Task = task
 	return s
 }
 
 // Start listens for incoming UDP datagrams and tunnels each source address through NPS.
 func (s *UdpModeServer) Start() error {
-	if s.task == nil || s.task.Client == nil || s.task.Target == nil {
+	if s.Task == nil || s.Task.Client == nil || s.Task.Target == nil {
 		return errors.New("udp task target or client not configured")
 	}
-	if s.task.ServerIp == "" {
-		s.task.ServerIp = "0.0.0.0"
+	if s.Task.ServerIp == "" {
+		s.Task.ServerIp = "0.0.0.0"
 	}
-	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(s.task.ServerIp), Port: s.task.Port})
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(s.Task.ServerIp), Port: s.Task.Port})
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func (s *UdpModeServer) Start() error {
 		}
 		pkt := append([]byte(nil), buf[:n]...)
 		common.BufPoolUdp.Put(buf)
-		logs.Trace("New udp connection,client %d,remote address %s", s.task.Client.Id, addr)
+		logs.Trace("New udp connection,client %d,remote address %s", s.Task.Client.Id, addr)
 		go s.process(addr, pkt)
 	}
 	return nil
@@ -88,14 +88,14 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 			ex.writeMu.Lock()
 			_, _ = ex.target.Write(data)
 			ex.writeMu.Unlock()
-			if s.task != nil && s.task.Flow != nil {
-				s.task.Flow.Add(int64(len(data)), 0)
+			if s.Task != nil && s.Task.Flow != nil {
+				s.Task.Flow.Add(int64(len(data)), 0)
 			}
 		}
 		return
 	}
 
-	if s.task == nil || s.task.Client == nil || s.task.Target == nil {
+	if s.Task == nil || s.Task.Client == nil || s.Task.Target == nil {
 		sess.err = errors.New("udp task target or client not configured")
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
@@ -111,34 +111,34 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 	}
 	defer s.sessionCount.Add(-1)
 
-	if err := s.CheckFlowAndConnNum(s.task.Client); err != nil {
+	if err := s.CheckFlowAndConnNum(s.Task.Client); err != nil {
 		sess.err = err
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
-		logs.Warn("client id %d, task id %d,error %s, when udp connection", s.task.Client.Id, s.task.Id, err.Error())
+		logs.Warn("client id %d, task id %d,error %s, when udp connection", s.Task.Client.Id, s.Task.Id, err.Error())
 		return
 	}
-	defer s.task.Client.AddConn()
+	defer s.Task.Client.AddConn()
 
-	targetAddr, err := s.task.Target.GetRandomTarget()
+	targetAddr, err := s.Task.Target.GetRandomTarget()
 	if err != nil {
 		sess.err = err
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
-		logs.Warn("client id %d, task id %d, get target error %s", s.task.Client.Id, s.task.Id, err.Error())
+		logs.Warn("client id %d, task id %d, get target error %s", s.Task.Client.Id, s.Task.Id, err.Error())
 		return
 	}
 	var isCrypt, isCompress bool
-	s.task.Client.RLock()
-	if s.task.Client.Cnf != nil {
-		isCrypt = s.task.Client.Cnf.Crypt
-		isCompress = s.task.Client.Cnf.Compress
+	s.Task.Client.RLock()
+	if s.Task.Client.Cnf != nil {
+		isCrypt = s.Task.Client.Cnf.Crypt
+		isCompress = s.Task.Client.Cnf.Compress
 	}
-	clientRate := s.task.Client.Rate
-	s.task.Client.RUnlock()
+	clientRate := s.Task.Client.Rate
+	s.Task.Client.RUnlock()
 
-	link := conn.NewLink(common.CONN_UDP, targetAddr, isCrypt, isCompress, addrKey, s.task.Target.LocalProxy)
-	clientConn, err := s.bridge.SendLinkInfo(s.task.Client.Id, link, s.task)
+	link := conn.NewLink(common.CONN_UDP, targetAddr, isCrypt, isCompress, addrKey, s.Task.Target.LocalProxy)
+	clientConn, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
 	if err != nil {
 		sess.err = err
 		close(sess.ready)
@@ -156,8 +156,8 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 	sess.writeMu.Lock()
 	_, _ = target.Write(data)
 	sess.writeMu.Unlock()
-	if s.task.Flow != nil {
-		s.task.Flow.Add(int64(len(data)), 0)
+	if s.Task.Flow != nil {
+		s.Task.Flow.Add(int64(len(data)), 0)
 	}
 
 	buf := common.BufPoolUdp.Get().([]byte)
@@ -175,8 +175,8 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		if l != nil {
 			_, _ = l.WriteTo(buf[:n], addr)
 		}
-		if s.task.Flow != nil {
-			s.task.Flow.Add(0, int64(n))
+		if s.Task.Flow != nil {
+			s.Task.Flow.Add(0, int64(n))
 		}
 	}
 }

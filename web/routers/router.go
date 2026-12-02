@@ -2,13 +2,40 @@ package routers
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/Ning0v0/NPS_Rebuild/web/controllers"
 	beego "github.com/beego/beego/v2/server/web"
 	beecontext "github.com/beego/beego/v2/server/web/context"
 )
 
-func setSecurityHeaders(ctx *beecontext.Context) {
+func enforceHTTPSAndSecurityHeaders(ctx *beecontext.Context) {
+	if !controllers.IsRequestHTTPS(ctx.Request) {
+		openSSLSetting := strings.ToLower(strings.TrimSpace(beego.AppConfig.DefaultString("web_open_ssl", "")))
+		trustedProxies := strings.TrimSpace(beego.AppConfig.DefaultString("trusted_proxies", ""))
+		reverseProxyMode := openSSLSetting == "false" && trustedProxies != ""
+
+		method := ctx.Request.Method
+		isReadMethod := method == http.MethodGet || method == http.MethodHead
+		isXHR := strings.EqualFold(ctx.Input.Header("X-Requested-With"), "XMLHttpRequest")
+		if !reverseProxyMode && isReadMethod && !isXHR && controllers.IsSafeRedirectHost(ctx.Request.Host) {
+			target := "https://" + ctx.Request.Host + ctx.Request.URL.RequestURI()
+			ctx.Redirect(http.StatusPermanentRedirect, target)
+			return
+		}
+		ctx.Output.SetStatus(http.StatusUpgradeRequired)
+		ctx.Output.Header("Cache-Control", "no-store")
+		if isXHR || !isReadMethod {
+			ctx.Output.Header("Content-Type", "application/json; charset=utf-8")
+			_ = ctx.Output.Body([]byte(`{"status":0,"msg":"HTTPS is required"}`))
+		} else {
+			ctx.Output.Header("Content-Type", "text/plain; charset=utf-8")
+			_ = ctx.Output.Body([]byte("HTTPS is required"))
+		}
+		return
+	}
+
+	ctx.Output.Header("Strict-Transport-Security", "max-age=31536000")
 	ctx.Output.Header("X-Content-Type-Options", "nosniff")
 	ctx.Output.Header("X-Frame-Options", "SAMEORIGIN")
 	ctx.Output.Header("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -27,7 +54,7 @@ func Init() {
 	beego.BConfig.WebConfig.Session.SessionEnableSidInHTTPHeader = false
 	beego.BConfig.WebConfig.Session.SessionCookieSameSite = http.SameSiteLaxMode
 
-	beego.InsertFilter("/*", beego.BeforeStatic, setSecurityHeaders, beego.WithReturnOnOutput(false))
+	beego.InsertFilter("/*", beego.BeforeStatic, enforceHTTPSAndSecurityHeaders, beego.WithReturnOnOutput(true))
 	web_base_url := beego.AppConfig.DefaultString("web_base_url", "")
 	if len(web_base_url) > 0 {
 		ns := beego.NewNamespace(web_base_url,

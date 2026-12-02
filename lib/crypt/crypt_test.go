@@ -175,3 +175,32 @@ func TestHmacSha256AndStrictClientTLSVerification(t *testing.T) {
 	}
 	_ = cliStrict.Close()
 }
+
+func TestEnsureWebTLSCertAndEffectiveServerName(t *testing.T) {
+	tmp := t.TempDir()
+	certPath := filepath.Join(tmp, "sub", "server.pem")
+	keyPath := filepath.Join(tmp, "sub", "server.key")
+
+	cert1, gen1, err := EnsureWebTLSCert(certPath, keyPath, []string{"nps.example.com:8080", "192.168.1.10"})
+	if err != nil || !gen1 {
+		t.Fatalf("expected generated web TLS cert, got gen=%v err=%v", gen1, err)
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("expected 0600 key permissions, got %v (err=%v)", info.Mode().Perm(), err)
+	}
+	cert2, gen2, err := EnsureWebTLSCert(certPath, keyPath, nil)
+	if err != nil || gen2 {
+		t.Fatalf("expected second call to reload existing cert, got gen=%v err=%v", gen2, err)
+	}
+	if !bytes.Equal(cert1.Certificate[0], cert2.Certificate[0]) {
+		t.Fatal("reloaded certificate did not match generated certificate")
+	}
+
+	if got := EffectiveTLSServerName("", "nps.example.com:8024"); got != "nps.example.com" {
+		t.Fatalf("expected host nps.example.com, got %q", got)
+	}
+	if got := EffectiveTLSServerName("override.local", "nps.example.com:8024"); got != "override.local" {
+		t.Fatalf("expected override.local, got %q", got)
+	}
+}

@@ -3,80 +3,33 @@ package proxy
 import (
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
-	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
-	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
+	libproxy "github.com/Ning0v0/NPS_Rebuild/lib/proxy"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
 	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/server/web/session"
 )
 
-type TunnelModeServer struct {
-	BaseServer
-	process  process
-	mu       sync.Mutex
-	listener net.Listener
-	closed   bool
-}
+type TunnelModeServer = libproxy.TunnelModeServer
 
-// tcp|http|host
-func NewTunnelModeServer(process process, bridge NetBridge, task *file.Tunnel) *TunnelModeServer {
-	s := new(TunnelModeServer)
-	s.bridge = bridge
-	s.process = process
-	s.task = task
-	return s
-}
+var (
+	NewTunnelModeServer = libproxy.NewTunnelModeServer
+	ProcessTunnel       = libproxy.ProcessTunnel
+	ProcessHttp         = libproxy.ProcessHttp
+)
 
-// 开始
-func (s *TunnelModeServer) Start() error {
-	l, err := net.Listen("tcp", net.JoinHostPort(s.task.ServerIp, strconv.Itoa(s.task.Port)))
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = l.Close()
-		return nil
-	}
-	s.listener = l
-	s.mu.Unlock()
-	conn.Accept(l, func(c net.Conn) {
-		if err := s.CheckFlowAndConnNum(s.task.Client); err != nil {
-			logs.Warn("client id %d, task id %d,error %s, when tcp connection", s.task.Client.Id, s.task.Id, err.Error())
-			_ = c.Close()
-			return
-		}
-		logs.Trace("new tcp connection,local port %d,client %d,remote address %s", s.task.Port, s.task.Client.Id, c.RemoteAddr())
-		_ = s.process(conn.NewConn(c), s)
-		s.task.Client.AddConn()
-	})
-	return nil
-}
-
-// close
-func (s *TunnelModeServer) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	l := s.listener
-	s.mu.Unlock()
-	if l != nil {
-		return l.Close()
-	}
-	return nil
-}
-
-// web管理方式
+// WebServer serves the NPS management UI and API, enforcing HTTPS transport.
 type WebServer struct {
 	BaseServer
 	mu       sync.Mutex
@@ -85,7 +38,7 @@ type WebServer struct {
 	stopOnce sync.Once
 }
 
-// 开始
+// Start starts the Web management server with mandatory HTTPS (or trusted reverse-proxy HTTPS mode).
 func (s *WebServer) Start() error {
 	p, _ := beego.AppConfig.Int("web_port")
 	if p == 0 {
@@ -113,12 +66,20 @@ func (s *WebServer) Start() error {
 	err := errors.New("Web management startup failure ")
 	var l net.Listener
 	if l, err = connection.GetWebManagerListener(); err == nil {
-		openSSL := beego.AppConfig.DefaultString("web_open_ssl", "") == "true"
+		openSSLSetting := strings.ToLower(strings.TrimSpace(beego.AppConfig.DefaultString("web_open_ssl", "")))
+		trustedProxies := strings.TrimSpace(beego.AppConfig.DefaultString("trusted_proxies", ""))
+		reverseProxyMode := openSSLSetting == "false" && trustedProxies != ""
+		if openSSLSetting == "false" && !reverseProxyMode {
+			logs.Warn("web_open_ssl=false without trusted_proxies is disallowed; enforcing HTTPS on web management port")
+		}
+
+		// Session cookies must always have the Secure attribute because HTTPS is mandatory
+		// (either directly via TLS or terminated at a trusted HTTPS reverse proxy).
 		sessConf := &session.ManagerConfig{
 			CookieName:              beego.BConfig.WebConfig.Session.SessionName,
 			EnableSetCookie:         beego.BConfig.WebConfig.Session.SessionAutoSetCookie,
 			Gclifetime:              beego.BConfig.WebConfig.Session.SessionGCMaxLifetime,
-			Secure:                  openSSL,
+			Secure:                  true,
 			CookieLifeTime:          beego.BConfig.WebConfig.Session.SessionCookieLifeTime,
 			ProviderConfig:          filepath.ToSlash(beego.BConfig.WebConfig.Session.SessionProviderConfig),
 			DisableHTTPOnly:         beego.BConfig.WebConfig.Session.SessionDisableHTTPOnly,
@@ -144,17 +105,51 @@ func (s *WebServer) Start() error {
 		s.mu.Lock()
 		s.httpSrv = srv
 		s.mu.Unlock()
-		if openSSL {
-			keyPath := common.ResolveConfigPath(beego.AppConfig.DefaultString("web_key_file", ""))
-			certPath := common.ResolveConfigPath(beego.AppConfig.DefaultString("web_cert_file", ""))
-			err = srv.ServeTLS(l, certPath, keyPath)
+		if !reverseProxyMode {
+			rawCert := strings.TrimSpace(beego.AppConfig.DefaultString("web_cert_file", ""))
+			if rawCert == "" {
+				rawCert = "conf/server.pem"
+			}
+			rawKey := strings.TrimSpace(beego.AppConfig.DefaultString("web_key_file", ""))
+			if rawKey == "" {
+				rawKey = "conf/server.key"
+			}
+			certPath := resolveWebCertTarget(rawCert)
+			keyPath := resolveWebCertTarget(rawKey)
+			hosts := []string{
+				beego.AppConfig.DefaultString("web_host", ""),
+				beego.AppConfig.DefaultString("web_ip", ""),
+			}
+			cert, generated, certErr := crypt.EnsureWebTLSCert(certPath, keyPath, hosts)
+			if certErr != nil {
+				_ = l.Close()
+				return certErr
+			}
+			if generated {
+				logs.Info("generated self-signed HTTPS certificate for Web management at %s", certPath)
+			}
+			tlsCfg := &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS12,
+			}
+			wrapped := newHttpOrTLSListener(l, tlsCfg)
+			err = srv.Serve(wrapped)
 		} else {
+			logs.Info("Web management running behind trusted HTTPS reverse proxies (%s)", trustedProxies)
 			err = srv.Serve(l)
 		}
 	} else {
 		logs.Error(err)
 	}
 	return err
+}
+
+func resolveWebCertTarget(p string) string {
+	resolved := common.ResolveConfigPath(p)
+	if resolved != "" && !filepath.IsAbs(resolved) && !common.FileExists(resolved) {
+		return filepath.Join(common.GetRunPath(), resolved)
+	}
+	return resolved
 }
 
 func (s *WebServer) Close() error {
@@ -174,57 +169,126 @@ func (s *WebServer) Close() error {
 	return nil
 }
 
-// new
 func NewWebServer(bridge *bridge.Bridge) *WebServer {
 	s := &WebServer{
 		stopCh: make(chan struct{}),
 	}
-	s.bridge = bridge
+	s.Bridge = bridge
 	return s
 }
 
-type process func(c *conn.Conn, s *TunnelModeServer) error
-
-// tcp proxy
-func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
-	if s.task == nil || s.task.Target == nil || s.task.Client == nil {
-		_ = c.Close()
-		return errors.New("tunnel task target or client not configured")
-	}
-	targetAddr, err := s.task.Target.GetRandomTarget()
-	if err != nil {
-		c.Close()
-		logs.Warn("tcp port %d ,client id %d,task id %d connect error %s", s.task.Port, s.task.Client.Id, s.task.Id, err.Error())
-		return err
-	}
-	return s.DealClient(c, s.task.Client, targetAddr, nil, common.CONN_TCP, nil, s.task.Flow, s.task.Target.LocalProxy)
+type peekedConn struct {
+	net.Conn
+	first    byte
+	hasFirst bool
 }
 
-// http proxy
-func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
-	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
-	_, addr, rb, err, r := c.GetHost()
-	if err != nil {
-		_ = c.Close()
-		logs.Info(err)
-		return err
+func (c *peekedConn) Read(p []byte) (int, error) {
+	if c.hasFirst && len(p) > 0 {
+		p[0] = c.first
+		c.hasFirst = false
+		if len(p) == 1 {
+			return 1, nil
+		}
+		n, err := c.Conn.Read(p[1:])
+		return 1 + n, err
 	}
-	_ = c.SetReadDeadline(time.Time{})
-	var authUser, authPass string
-	if s.task.Client != nil && s.task.Client.Cnf != nil {
-		authUser = s.task.Client.Cnf.U
-		authPass = s.task.Client.Cnf.P
+	return c.Conn.Read(p)
+}
+
+// httpOrTLSListener peeks the first byte of each connection so TLS clients receive
+// a *tls.Conn (r.TLS != nil) while plain HTTP requests arrive with r.TLS == nil and
+// are immediately redirected/rejected by router middleware without serving app content.
+type httpOrTLSListener struct {
+	net.Listener
+	tlsCfg    *tls.Config
+	readyCh   chan net.Conn
+	errCh     chan error
+	sem       chan struct{}
+	stopCh    chan struct{}
+	closeOnce sync.Once
+}
+
+func newHttpOrTLSListener(inner net.Listener, tlsCfg *tls.Config) *httpOrTLSListener {
+	l := &httpOrTLSListener{
+		Listener: inner,
+		tlsCfg:   tlsCfg,
+		readyCh:  make(chan net.Conn, 64),
+		errCh:    make(chan error, 1),
+		sem:      make(chan struct{}, 256),
+		stopCh:   make(chan struct{}),
 	}
-	if err := s.auth(r, c, authUser, authPass); err != nil {
-		return err
-	}
-	var onConnected func()
-	if r.Method == http.MethodConnect {
-		rb = nil
-		onConnected = func() {
-			_, _ = c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+	go l.acceptLoop()
+	return l
+}
+
+func (l *httpOrTLSListener) acceptLoop() {
+	for {
+		raw, err := l.Listener.Accept()
+		if err != nil {
+			select {
+			case l.errCh <- err:
+			default:
+			}
+			return
+		}
+		select {
+		case l.sem <- struct{}{}:
+			go l.classify(raw)
+		default:
+			_ = raw.Close()
 		}
 	}
-	localProxy := s.task.Target != nil && s.task.Target.LocalProxy
-	return s.DealClient(c, s.task.Client, addr, rb, common.CONN_TCP, onConnected, s.task.Flow, localProxy)
+}
+
+func (l *httpOrTLSListener) classify(raw net.Conn) {
+	defer func() { <-l.sem }()
+	_ = raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var first [1]byte
+	_, err := io.ReadFull(raw, first[:])
+	if err != nil {
+		_ = raw.Close()
+		return
+	}
+	_ = raw.SetReadDeadline(time.Time{})
+
+	pc := &peekedConn{Conn: raw, first: first[0], hasFirst: true}
+	var out net.Conn = pc
+	// 0x16 = TLS record ContentType Handshake (ClientHello)
+	if first[0] == 0x16 {
+		out = tls.Server(pc, l.tlsCfg)
+	}
+	select {
+	case l.readyCh <- out:
+	case <-l.stopCh:
+		_ = out.Close()
+	}
+}
+
+func (l *httpOrTLSListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.readyCh:
+		return c, nil
+	case err := <-l.errCh:
+		return nil, err
+	case <-l.stopCh:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *httpOrTLSListener) Close() error {
+	var err error
+	l.closeOnce.Do(func() {
+		close(l.stopCh)
+		err = l.Listener.Close()
+		for {
+			select {
+			case c := <-l.readyCh:
+				_ = c.Close()
+			default:
+				return
+			}
+		}
+	})
+	return err
 }

@@ -66,13 +66,13 @@ sudo nps start
 預設連接埠（`conf/nps.conf`）：
 - `80` / `443`：HTTP / HTTPS 域名代理
 - `8024`：客戶端網橋通訊埠
-- `8080`：Web 管理介面（`http://<伺服器IP>:8080`）
+- `8080`：Web 管理介面（`https://<伺服器IP>:8080`，強制 HTTPS 加密存取；明文 HTTP `GET` 將重新導向至 HTTPS，明文登入／API 請求一律拒絕）
 
 > **正式環境安全檢查清單（`conf/nps.conf`）**：
-> 1. 務必修改預設的 `web_username=admin` 與 `web_password=123`（支援直接填入 bcrypt 雜湊）。
+> 1. 務必修改預設的 `web_username=admin` 與 `web_password=123`（可直接在管理員後台側邊欄「修改密碼」更新，或將 bcrypt 雜湊寫入 `conf/nps.conf`）。
 > 2. 務必修改或清空範例 `public_vkey=123`；若啟用 Web API，請替換預設 16 位元組 `auth_crypt_key` 並設定高強度 `auth_key`。
-> 3. 建議開啟管理端 HTTPS（`web_open_ssl=true` 並更換正式憑證），若置於 Nginx/Cloudflare 後方請設定 `trusted_proxies`。
-> 4. 在不可信網路上使用 `crypt=true` 加密隧道時，建議配置 `bridge_tls_cert_file`/`bridge_tls_key_file` 並於客戶端加上 `-tls_ca` 與 `-tls_server_name`。
+> 3. 建議將自動產生或內建的 Web 憑證（`web_cert_file` / `web_key_file`）替換為正式憑證；若置於 Nginx／Cloudflare 等 HTTPS 反向代理後方，請設定 `web_open_ssl=false` 並搭配 `trusted_proxies`。
+> 4. 在不可信網路上使用 `crypt=true` 加密隧道時，建議配置 `bridge_tls_cert_file`/`bridge_tls_key_file` 並於客戶端加上 `-tls_ca` 與 `-tls_server_name`（亦支援於 `npc.conf` 的 `[common]` 設定）。
 
 ### 3. 連線客戶端（`npc`）
 

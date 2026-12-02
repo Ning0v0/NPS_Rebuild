@@ -127,9 +127,11 @@ func main() {
 				cfgPath = common.GetConfigPath()
 			}
 			client.GetTaskStatus(cfgPath)
+			return
 		case "register":
-			flag.CommandLine.Parse(os.Args[2:])
+			_ = flag.CommandLine.Parse(os.Args[2:])
 			client.RegisterLocalIp(*serverAddr, *verifyKey, *connType, *proxyUrl, *registerTime)
+			return
 		case "update":
 			install.UpdateNpc()
 			return
@@ -250,19 +252,20 @@ func stopActiveClient() {
 
 func run() {
 	common.InitPProfFromArg(*pprofAddr)
-	if *tlsCAFile != "" {
-		if err := crypt.InitClientTls(*tlsCAFile, *tlsServerName); err != nil {
-			logs.Error("failed to initialize client TLS verification: %v", err)
-			os.Exit(1)
-		}
-		logs.Info("strict server TLS certificate verification enabled using CA %s", *tlsCAFile)
-	}
 	env := common.GetEnvMap()
 	if *serverAddr == "" {
 		*serverAddr, _ = env["NPC_SERVER_ADDR"]
 	}
 	if *verifyKey == "" {
 		*verifyKey, _ = env["NPC_SERVER_VKEY"]
+	}
+	if *tlsCAFile != "" {
+		srvName := crypt.EffectiveTLSServerName(*tlsServerName, *serverAddr)
+		if err := crypt.InitClientTls(*tlsCAFile, srvName); err != nil {
+			logs.Error("failed to initialize client TLS verification: %v", err)
+			os.Exit(1)
+		}
+		logs.Info("strict server TLS certificate verification enabled using CA %s", *tlsCAFile)
 	}
 	//p2p or secret command
 	if *password != "" {

@@ -1,6 +1,8 @@
 package crypt
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -12,6 +14,8 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -55,6 +59,28 @@ func InitTlsFromFiles(certPath, keyPath string) error {
 	cert = pair
 	tlsMu.Unlock()
 	return nil
+}
+
+// IsClientTlsVerifyEnabled reports whether strict CA verification is active for crypt=true tunnels.
+func IsClientTlsVerifyEnabled() bool {
+	tlsMu.RLock()
+	v := verifyServerTLS
+	tlsMu.RUnlock()
+	return v
+}
+
+// EffectiveTLSServerName returns explicitName if non-empty, or extracts the host from serverAddr.
+func EffectiveTLSServerName(explicitName, serverAddr string) string {
+	if s := strings.TrimSpace(explicitName); s != "" {
+		return s
+	}
+	if serverAddr == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(serverAddr); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(serverAddr, "[]")
 }
 
 // InitClientTls enables strict server TLS certificate verification using caCertPath
@@ -152,4 +178,132 @@ func generateKeyPair(CommonName string) (rawCert, rawKey []byte, err error) {
 	rawCert = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
 	rawKey = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
 	return
+}
+
+// EnsureWebTLSCert loads an existing TLS certificate/key pair from certPath and keyPath,
+// or generates a self-signed ECDSA P-256 certificate when missing/unreadable.
+// Returns (cert, generated, err). When generated is true, it best-effort persists the pair
+// to disk (with 0600 key permissions) and still succeeds in-memory if disk is read-only.
+func EnsureWebTLSCert(certPath, keyPath string, hosts []string) (tls.Certificate, bool, error) {
+	if certPath != "" && keyPath != "" {
+		if pair, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
+			return pair, false, nil
+		}
+	}
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, false, err
+	}
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		return tls.Certificate{}, false, err
+	}
+
+	dnsSeen := map[string]bool{"localhost": true}
+	ipSeen := map[string]bool{"127.0.0.1": true, "::1": true}
+	dnsNames := []string{"localhost"}
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+
+	for _, raw := range hosts {
+		h := strings.TrimSpace(raw)
+		if h == "" {
+			continue
+		}
+		if hostPart, _, splitErr := net.SplitHostPort(h); splitErr == nil && hostPart != "" {
+			h = hostPart
+		}
+		h = strings.Trim(h, "[]")
+		if ip := net.ParseIP(h); ip != nil {
+			if !ip.IsUnspecified() && !ipSeen[ip.String()] {
+				ipSeen[ip.String()] = true
+				ips = append(ips, ip)
+			}
+		} else if !dnsSeen[h] {
+			dnsSeen[h] = true
+			dnsNames = append(dnsNames, h)
+		}
+	}
+
+	if addrs, addrErr := net.InterfaceAddrs(); addrErr == nil {
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil && !ipNet.IP.IsUnspecified() {
+				ipStr := ipNet.IP.String()
+				if !ipSeen[ipStr] {
+					ipSeen[ipStr] = true
+					ips = append(ips, ipNet.IP)
+				}
+			}
+		}
+	}
+
+	now := time.Now()
+	tmpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			Organization: []string{"NPS Rebuild"},
+			CommonName:   "NPS Web Admin",
+		},
+		DNSNames:              dnsNames,
+		IPAddresses:           ips,
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return tls.Certificate{}, false, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		return tls.Certificate{}, false, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, false, err
+	}
+
+	if certPath != "" && keyPath != "" {
+		_ = os.MkdirAll(filepath.Dir(certPath), 0755)
+		_ = os.MkdirAll(filepath.Dir(keyPath), 0755)
+		_ = writeFileAtomicPerm(certPath, certPEM, 0644)
+		_ = writeFileAtomicPerm(keyPath, keyPEM, 0600)
+	}
+	return pair, true, nil
+}
+
+func writeFileAtomicPerm(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, ".tmp.*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

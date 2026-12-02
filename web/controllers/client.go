@@ -34,6 +34,18 @@ func sanitizeClient(c *file.Client) *file.Client {
 		cp := *c.Cnf
 		cnfCopy = &cp
 	}
+	var flowCopy *file.Flow
+	if c.Flow != nil {
+		in, out := c.Flow.Snapshot()
+		c.Flow.RLock()
+		limit := c.Flow.FlowLimit
+		c.Flow.RUnlock()
+		flowCopy = &file.Flow{
+			InletFlow:  in,
+			ExportFlow: out,
+			FlowLimit:  limit,
+		}
+	}
 	return &file.Client{
 		Cnf:             cnfCopy,
 		Id:              c.Id,
@@ -43,7 +55,7 @@ func sanitizeClient(c *file.Client) *file.Client {
 		Status:          c.Status,
 		IsConnect:       c.IsConnect,
 		RateLimit:       c.RateLimit,
-		Flow:            c.Flow,
+		Flow:            flowCopy,
 		Rate:            c.Rate,
 		NoStore:         c.NoStore,
 		NoDisplay:       c.NoDisplay,

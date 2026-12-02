@@ -48,6 +48,13 @@ type AuthController struct {
 	beego.Controller
 }
 
+func (s *AuthController) Prepare() {
+	if !IsRequestHTTPS(s.Ctx.Request) {
+		rejectInsecureHTTP(&s.Controller)
+		return
+	}
+}
+
 func (s *AuthController) GetAuthKey() {
 	m := make(map[string]interface{})
 	defer func() {

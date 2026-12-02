@@ -98,6 +98,14 @@ func StartFromFile(path string) {
 		logs.Error("Config file %s missing [common] section", path)
 		os.Exit(1)
 	}
+	if !crypt.IsClientTlsVerifyEnabled() && cnf.CommonConfig.TlsCAFile != "" {
+		srvName := crypt.EffectiveTLSServerName(cnf.CommonConfig.TlsServerName, cnf.CommonConfig.Server)
+		if err := crypt.InitClientTls(cnf.CommonConfig.TlsCAFile, srvName); err != nil {
+			logs.Error("Config file %s TLS CA error: %v", path, err)
+			os.Exit(1)
+		}
+		logs.Info("strict server TLS certificate verification enabled using CA %s", cnf.CommonConfig.TlsCAFile)
+	}
 	logs.Info("Loading configuration file %s successfully", path)
 
 re:

@@ -92,7 +92,7 @@ func getSeverStatus(stopCh <-chan struct{}) {
 		serverStatusMu.RLock()
 		nStatus := len(ServerStatus)
 		serverStatusMu.RUnlock()
-		waitDur := time.Minute
+		waitDur := 5 * time.Second
 		if nStatus < 10 {
 			waitDur = time.Second
 		}

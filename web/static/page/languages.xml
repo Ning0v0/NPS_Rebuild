@@ -120,6 +120,10 @@
 		<zh-CN>编辑</zh-CN>
 		<en-US>Edit</en-US>
 	</lang>
+	<lang id="page-changepassword">
+		<zh-CN>修改管理员密码</zh-CN>
+		<en-US>Change Admin Password</en-US>
+	</lang>
 
 	<lang id="word-address">
 		<zh-CN>客户端地址</zh-CN>
@@ -160,6 +164,22 @@
 	<lang id="word-clientstatus">
 		<zh-CN>客户端状态</zh-CN>
 		<en-US>Client status</en-US>
+	</lang>
+	<lang id="word-changepassword">
+		<zh-CN>修改密码</zh-CN>
+		<en-US>Change Password</en-US>
+	</lang>
+	<lang id="word-oldpassword">
+		<zh-CN>当前密码</zh-CN>
+		<en-US>Current Password</en-US>
+	</lang>
+	<lang id="word-newpassword">
+		<zh-CN>新密码</zh-CN>
+		<en-US>New Password</en-US>
+	</lang>
+	<lang id="word-confirmpassword">
+		<zh-CN>确认新密码</zh-CN>
+		<en-US>Confirm Password</en-US>
 	</lang>
 	<lang id="word-client">
 		<zh-CN>客户端</zh-CN>
@@ -682,6 +702,10 @@
 		<zh-CN>代理到本地可以只填写端口号，只有TCP模式支持负载均衡</zh-CN>
 		<en-US>Can only fill in ports if it is local machine proxy, only tcp supports load balancing</en-US>
 	</lang>
+	<lang id="info-passwordrule">
+		<zh-CN>新密码长度至少 6 个字符（最多 72 字节），保存后将以 bcrypt 加密写入配置</zh-CN>
+		<en-US>Password must be 6-72 bytes and will be saved as a bcrypt hash</en-US>
+	</lang>
 	<lang id="info-unrestricted">
 		<zh-CN>留空表示不受限制</zh-CN>
 		<en-US>Empty means to be unrestricted</en-US>
@@ -774,6 +798,22 @@
 		<lang id="webloginusernameduplicatepleasereset">
 			<zh-CN>Web登陆用户名重复，请重新设置</zh-CN>
 			<en-US>Web login username duplicate, please reset</en-US>
+		</lang>
+		<lang id="passwordchangedsuccessfully">
+			<zh-CN>密码修改成功，请使用新密码重新登录</zh-CN>
+			<en-US>Password changed successfully. Please log in again.</en-US>
+		</lang>
+		<lang id="currentpasswordisincorrect">
+			<zh-CN>当前密码错误</zh-CN>
+			<en-US>Current password is incorrect</en-US>
+		</lang>
+		<lang id="passwordmustbeatleast6characters">
+			<zh-CN>新密码长度至少需要 6 个字符</zh-CN>
+			<en-US>Password must be at least 6 characters</en-US>
+		</lang>
+		<lang id="passwordsdonotmatch">
+			<zh-CN>两次输入的新密码不一致</zh-CN>
+			<en-US>Passwords do not match</en-US>
 		</lang>
 	</reply>
 

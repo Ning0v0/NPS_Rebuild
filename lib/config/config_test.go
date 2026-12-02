@@ -183,3 +183,23 @@ func TestMissingMultiAccountFileReturnsError(t *testing.T) {
 		t.Fatal("expected NewConfig to fail when referenced multi_account file is missing")
 	}
 }
+
+func TestTlsCAAndServerNameParsing(t *testing.T) {
+	tmp := t.TempDir()
+	caPath := filepath.Join(tmp, "ca.pem")
+	if err := os.WriteFile(caPath, []byte("DUMMY-CA"), 0600); err != nil {
+		t.Fatalf("write ca: %v", err)
+	}
+	cfgPath := filepath.Join(tmp, "npc.conf")
+	body := "[common]\nserver_addr=nps.example.com:8024\nvkey=abc\ntls_ca=ca.pem\ntls_server_name=nps.example.com\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	cfg, err := NewConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	if cfg.CommonConfig.TlsCAFile != caPath || cfg.CommonConfig.TlsServerName != "nps.example.com" {
+		t.Fatalf("unexpected TLS config: ca=%q name=%q", cfg.CommonConfig.TlsCAFile, cfg.CommonConfig.TlsServerName)
+	}
+}

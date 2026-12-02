@@ -16,7 +16,7 @@
                     <h5 langtag="word-totalclients"></h5>
                 </div>
                 <div class="ibox-content">
-                    <h1 class="no-margins">{{.data.clientCount}}</h1>
+                    <h1 id="kpi_client_count" class="no-margins">{{.data.clientCount}}</h1>
                 </div>
             </div>
         </div>
@@ -27,7 +27,7 @@
                     <h5 langtag="word-onlineclients"></h5>
                 </div>
                 <div class="ibox-content">
-                    <h1 class="no-margins">{{.data.clientOnlineCount}}</h1>
+                    <h1 id="kpi_client_online" class="no-margins">{{.data.clientOnlineCount}}</h1>
                 {{/*<div class="stat-percent font-bold text-navy">44% <i class="fa fa-level-up"></i></div>*/}}
                 {{/*<small>新访客</small>*/}}
                 </div>
@@ -39,7 +39,7 @@
                     <h5 langtag="word-tcpconnections"></h5>
                 </div>
                 <div class="ibox-content">
-                    <h1 class="no-margins">{{.data.tcpCount}}</h1>
+                    <h1 id="kpi_tcp_count" class="no-margins">{{.data.tcpCount}}</h1>
                 </div>
             </div>
         </div>
@@ -162,6 +162,7 @@
                 <div class="ibox-title">
                     <h5 langtag="word-systeminformation"></h5>
                     <div class="ibox-tools">
+                        <span class="label label-primary">LIVE</span>
                         <a class="collapse-link">
                             <i class="fa fa-chevron-up"></i>
                         </a>
@@ -182,7 +183,7 @@
                                 </div>
                             </div>
                             <div class="progress progress-small">
-                                <div id="overview_cpu_bar" class="progress-bar"></div>
+                                <div id="overview_cpu_bar" class="progress-bar" style="transition: width 0.5s ease;"></div>
                             </div>
                         </li>
                         <li class="list-group-item">
@@ -195,7 +196,7 @@
                                 </div>
                             </div>
                             <div class="progress progress-small">
-                                <div id="overview_memory_bar" class="progress-bar"></div>
+                                <div id="overview_memory_bar" class="progress-bar" style="transition: width 0.5s ease;"></div>
                             </div>
                         </li>
                         <li class="list-group-item">
@@ -397,17 +398,61 @@
 </div>
 
 <script>
-    $("#overview_cpu").text("{{.data.cpu}}%")
-    $("#overview_cpu_bar").width("{{.data.cpu}}%")
-    $("#overview_memory").text("{{.data.virtual_mem}}%")
-    $("#overview_memory_bar").width("{{.data.virtual_mem}}%")
-    try {
-        $.each(JSON.parse({{.data.load}} || "{}"), function(i, value) { $("#overview_load").append('&emsp;' + escapeHtml(value)) });
-    } catch (e) {}
-    $("#overview_tcp").text("{{.data.tcp}}")
-    $("#overview_udp").text("{{.data.udp}}")
-    $("#overview_send").text(changeunit({{.data.io_send}}) + "/s")
-    $("#overview_recv").text(changeunit({{.data.io_recv}}) + "/s")
+    function setProgressBarState(selector, pct) {
+        var n = Number(pct);
+        if (!isFinite(n) || n < 0) n = 0;
+        if (n > 100) n = 100;
+        var el = $(selector);
+        el.width(n + "%");
+        el.removeClass("progress-bar-warning progress-bar-danger");
+        if (n >= 90) {
+            el.addClass("progress-bar-danger");
+        } else if (n >= 70) {
+            el.addClass("progress-bar-warning");
+        }
+    }
+
+    function renderLoadText(loadStr) {
+        var el = $("#overview_load");
+        el.empty();
+        try {
+            var parsed = JSON.parse(loadStr || "{}");
+            $.each(parsed, function (i, value) {
+                var num = Number(value);
+                var display = isFinite(num) ? num.toFixed(2) : escapeHtml(value);
+                el.append('&emsp;' + escapeHtml(display));
+            });
+        } catch (e) {}
+    }
+
+    function applyOverviewMetrics(d) {
+        if (!d) return;
+        if (d.clientCount !== undefined) $("#kpi_client_count").text(d.clientCount);
+        if (d.clientOnlineCount !== undefined) $("#kpi_client_online").text(d.clientOnlineCount);
+        if (d.tcpCount !== undefined) $("#kpi_tcp_count").text(d.tcpCount);
+
+        var cpuVal = Number(d.cpu || 0);
+        var memVal = Number(d.virtual_mem || 0);
+        $("#overview_cpu").text(cpuVal + "%");
+        setProgressBarState("#overview_cpu_bar", cpuVal);
+        $("#overview_memory").text(memVal + "%");
+        setProgressBarState("#overview_memory_bar", memVal);
+        renderLoadText(d.load);
+        $("#overview_tcp").text(d.tcp !== undefined ? d.tcp : 0);
+        $("#overview_udp").text(d.udp !== undefined ? d.udp : 0);
+        $("#overview_send").text(changeunit(d.io_send || 0) + "/s");
+        $("#overview_recv").text(changeunit(d.io_recv || 0) + "/s");
+    }
+
+    applyOverviewMetrics({
+        cpu: {{.data.cpu}},
+        virtual_mem: {{.data.virtual_mem}},
+        load: {{.data.load}},
+        tcp: {{.data.tcp}},
+        udp: {{.data.udp}},
+        io_send: {{.data.io_send}},
+        io_recv: {{.data.io_recv}}
+    });
 
 {{if eq true .system_info_display}}
 	chartdatas['load'] = {
@@ -736,6 +781,111 @@
 			}
 		]
 	};
+
+    function updateChartsFromData(d) {
+        if (!d) return;
+        if (chartdatas['flow'] && chartdatas['flow'].series && chartdatas['flow'].series[0]) {
+            chartdatas['flow'].series[0].data[0].value = d.inletFlowCount || 0;
+            chartdatas['flow'].series[0].data[1].value = d.exportFlowCount || 0;
+            if (charts['flow']) {
+                charts['flow'].setOption({ series: [{ data: chartdatas['flow'].series[0].data }] });
+            }
+        }
+        if (chartdatas['counts'] && chartdatas['counts'].series && chartdatas['counts'].series[0]) {
+            var countsVals = [
+                d.hostCount || 0,
+                d.tcpC || 0,
+                d.udpCount || 0,
+                d.httpProxyCount || 0,
+                d.socks5Count || 0,
+                d.secretCount || 0,
+                d.p2pCount || 0
+            ];
+            for (var ci = 0; ci < countsVals.length; ci++) {
+                chartdatas['counts'].series[0].data[ci].value = countsVals[ci];
+            }
+            if (charts['counts']) {
+                charts['counts'].setOption({ series: [{ data: chartdatas['counts'].series[0].data }] });
+            }
+        }
+
+        var snaps = [];
+        for (var si = 1; si <= 10; si++) {
+            snaps.push(d['sys' + si] || {});
+        }
+        var times = snaps.map(function (s) { return s.time || ''; });
+        function updateSeriesChart(key, extractors) {
+            if (!chartdatas[key]) return;
+            chartdatas[key].xAxis.data = times;
+            var seriesUpdates = [];
+            for (var j = 0; j < extractors.length; j++) {
+                var arr = snaps.map(extractors[j]);
+                chartdatas[key].series[j].data = arr;
+                seriesUpdates.push({ data: arr });
+            }
+            if (charts[key]) {
+                charts[key].setOption({ xAxis: { data: times }, series: seriesUpdates });
+            }
+        }
+        updateSeriesChart('load', [
+            function (s) { return s.load1 || 0; },
+            function (s) { return s.load5 || 0; },
+            function (s) { return s.load15 || 0; }
+        ]);
+        updateSeriesChart('cpu', [
+            function (s) { return s.cpu || 0; }
+        ]);
+        updateSeriesChart('memory', [
+            function (s) { return s.virtual_mem || 0; },
+            function (s) { return s.swap_mem || 0; }
+        ]);
+        updateSeriesChart('connections', [
+            function (s) { return s.tcp || 0; },
+            function (s) { return s.udp || 0; }
+        ]);
+        updateSeriesChart('bandwidth', [
+            function (s) { return s.io_recv || 0; },
+            function (s) { return s.io_send || 0; }
+        ]);
+    }
+
+    var systemInfoInFlight = false;
+    var systemInfoTimer = null;
+    function refreshSystemInfo() {
+        if (document.hidden || systemInfoInFlight) return;
+        systemInfoInFlight = true;
+        $.ajax({
+            type: 'GET',
+            url: '{{.web_base_url}}/index/systeminfo',
+            cache: false,
+            timeout: 5000,
+            success: function (d) {
+                if (d && d.version !== undefined) {
+                    applyOverviewMetrics(d);
+                    updateChartsFromData(d);
+                }
+            },
+            error: function (xhr) {
+                if (xhr && xhr.status === 401) {
+                    if (systemInfoTimer) {
+                        clearInterval(systemInfoTimer);
+                        systemInfoTimer = null;
+                    }
+                    window.location.href = '{{.web_base_url}}/login/index';
+                }
+            },
+            complete: function () {
+                systemInfoInFlight = false;
+            }
+        });
+    }
+
+    systemInfoTimer = setInterval(refreshSystemInfo, 2000);
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) {
+            refreshSystemInfo();
+        }
+    });
 
     window.addEventListener('resize', () => {
         for(var key in charts){

@@ -154,12 +154,67 @@ func (s *BaseController) abortForbidden(msg string) {
 		_ = s.ServeJSON()
 	} else {
 		s.error()
+		_ = s.Render()
 	}
 	s.StopRun()
 }
 
-// Prepare validates authentication, CSRF tokens, and multi-user authorization.
+// IsRequestHTTPS returns true when the request arrived over direct TLS or from a
+// configured trusted_proxies peer asserting X-Forwarded-Proto: https.
+func IsRequestHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	trusted := strings.TrimSpace(beego.AppConfig.DefaultString("trusted_proxies", ""))
+	if trusted == "" {
+		return false
+	}
+	directIP := clientRemoteIP(r.RemoteAddr)
+	if !isIPTrustedProxy(directIP, trusted) {
+		return false
+	}
+	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+	if idx := strings.IndexByte(proto, ','); idx >= 0 {
+		proto = strings.TrimSpace(proto[:idx])
+	}
+	return strings.EqualFold(proto, "https")
+}
+
+// IsSafeRedirectHost reports whether host is safe to construct an HTTPS redirect target.
+func IsSafeRedirectHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+func rejectInsecureHTTP(c *beego.Controller) {
+	c.Ctx.Output.SetStatus(http.StatusUpgradeRequired)
+	c.Ctx.Output.Header("Cache-Control", "no-store")
+	if c.IsAjax() || c.Ctx.Request.Method != http.MethodGet {
+		c.Data["json"] = map[string]interface{}{"status": 0, "msg": "HTTPS is required"}
+		_ = c.ServeJSON()
+	} else {
+		_ = c.Ctx.Output.Body([]byte("HTTPS is required"))
+	}
+	c.StopRun()
+}
+
+// Prepare validates HTTPS transport, authentication, CSRF tokens, and multi-user authorization.
 func (s *BaseController) Prepare() {
+	if !IsRequestHTTPS(s.Ctx.Request) {
+		rejectInsecureHTTP(&s.Controller)
+		return
+	}
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Data["version"] = version.VERSION
 	controllerName, actionName := s.GetControllerAndAction()
@@ -278,6 +333,12 @@ func (s *BaseController) display(tpl ...string) {
 func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Data["version"] = version.VERSION
+	if s.Data["menu"] == nil {
+		s.Data["menu"] = ""
+	}
+	if s.Data["isAdmin"] == nil {
+		s.Data["isAdmin"] = s.isAdminUser
+	}
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
 }
@@ -379,7 +440,7 @@ func (s *BaseController) checkUserAuth() {
 		}
 	case "index":
 		switch s.actionName {
-		case "index", "help", "tcp", "udp", "socks5", "http", "file", "secret", "p2p", "host":
+		case "index", "systeminfo", "help", "tcp", "udp", "socks5", "http", "file", "secret", "p2p", "host":
 			return
 		case "all", "gettunnel", "hostlist", "add", "addhost":
 			if reqCID := s.getIntNoErr("client_id"); reqCID != 0 && reqCID != clientID {

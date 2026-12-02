@@ -53,8 +53,8 @@ type httpServer struct {
 func NewHttp(bridge *bridge.Bridge, c *file.Tunnel, httpPort, httpsPort int, useCache bool, cacheLen int, addOrigin bool) *httpServer {
 	s := &httpServer{
 		BaseServer: BaseServer{
-			task:   c,
-			bridge: bridge,
+			Task:   c,
+			Bridge: bridge,
 			Mutex:  sync.Mutex{},
 		},
 		httpPort:  httpPort,
@@ -71,8 +71,8 @@ func NewHttp(bridge *bridge.Bridge, c *file.Tunnel, httpPort, httpsPort int, use
 
 func (s *httpServer) Start() error {
 	var err error
-	if s.errorContent, err = common.ReadAllFromFile(filepath.Join(common.GetRunPath(), "web", "static", "page", "error.html")); err != nil {
-		s.errorContent = []byte("nps 404")
+	if s.ErrorContent, err = common.ReadAllFromFile(filepath.Join(common.GetRunPath(), "web", "static", "page", "error.html")); err != nil {
+		s.ErrorContent = []byte("nps 404")
 	}
 	if s.httpPort > 0 {
 		srv := s.NewServer(s.httpPort, "http")
@@ -108,9 +108,9 @@ func (s *httpServer) Start() error {
 				logs.Error("start https listener error:", err)
 				return
 			}
-			hs := NewHttpsServer(l, s.bridge, s.useCache, s.cacheLen)
+			hs := NewHttpsServer(l, s.Bridge, s.useCache, s.cacheLen)
 			hs.addOrigin = s.addOrigin
-			hs.errorContent = s.errorContent
+			hs.ErrorContent = s.ErrorContent
 			s.mu.Lock()
 			if s.closed {
 				s.mu.Unlock()
@@ -151,8 +151,8 @@ func (s *httpServer) Close() error {
 func (s *httpServer) writeErrorPage(w http.ResponseWriter, statusCode int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(statusCode)
-	if len(s.errorContent) > 0 {
-		_, _ = w.Write(s.errorContent)
+	if len(s.ErrorContent) > 0 {
+		_, _ = w.Write(s.ErrorContent)
 	} else {
 		_, _ = w.Write([]byte("nps 404"))
 	}
@@ -302,7 +302,7 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 		ResponseHeaderTimeout: 60 * time.Second,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			lk := conn.NewLink(common.CONN_TCP, targetAddr, isCrypt, isCompress, r.RemoteAddr, localProxy)
-			rawTarget, dialErr := s.bridge.SendLinkInfo(clientID, lk, nil)
+			rawTarget, dialErr := s.Bridge.SendLinkInfo(clientID, lk, nil)
 			if dialErr != nil {
 				logs.Notice("connect to target %s error %s", lk.Host, dialErr)
 				return nil, dialErr

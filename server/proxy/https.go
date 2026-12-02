@@ -42,7 +42,7 @@ type HttpsServer struct {
 
 func NewHttpsServer(l net.Listener, bridge NetBridge, useCache bool, cacheLen int) *HttpsServer {
 	https := &HttpsServer{listener: l}
-	https.bridge = bridge
+	https.Bridge = bridge
 	https.useCache = useCache
 	https.cacheLen = cacheLen
 	if useCache {

@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	maxP2PEntries         = 1024
-	maxP2PVisitorWaiters  = 256
-	p2pEntryTTL           = 30 * time.Second
+	maxP2PEntries        = 1024
+	maxP2PVisitorWaiters = 256
+	p2pEntryTTL          = 30 * time.Second
 )
 
 type P2PServer struct {

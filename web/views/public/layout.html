@@ -109,6 +109,12 @@
                     <a href="{{.web_base_url}}/index/file"><i class="fa fa-briefcase fa-lg"></i>
                     <span class="nav-label" langtag="scheme-file"></span></a>
                 </li>
+            {{if eq true .isAdmin}}
+                <li class="{{if eq "changepassword" .menu}}active{{end}}">
+                    <a href="{{.web_base_url}}/index/changepassword"><i class="fa fa-key fa-lg"></i>
+                    <span class="nav-label" langtag="word-changepassword"></span></a>
+                </li>
+            {{end}}
                 <li class="{{if eq "help" .menu}}active{{end}}">
                     <a href="https://github.com/Ning0v0/NPS_Rebuild" target="_blank" rel="noopener noreferrer"><i class="fa fa-lightbulb fa-lg"></i>
                     <span class="nav-label" langtag="word-help"></span></a>

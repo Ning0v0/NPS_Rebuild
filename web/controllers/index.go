@@ -2,15 +2,69 @@ package controllers
 
 import (
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
 
 	beego "github.com/beego/beego/v2/server/web"
 )
+
+const (
+	maxChangePassFailsPerMin = 10
+	maxTrackedChangePassIPs  = 10000
+)
+
+var (
+	changePassCfgMu sync.Mutex
+	changePassRecMu sync.Mutex
+	changePassFails = make(map[string]*record)
+)
+
+func allowChangePassAttempt(ip string, now time.Time) bool {
+	changePassRecMu.Lock()
+	defer changePassRecMu.Unlock()
+	for k, v := range changePassFails {
+		if now.Sub(v.lastLoginTime) >= time.Minute {
+			delete(changePassFails, k)
+		}
+	}
+	if rec, ok := changePassFails[ip]; ok {
+		return rec.hasLoginFailTimes < maxChangePassFailsPerMin
+	}
+	return true
+}
+
+func recordChangePassFailure(ip string, now time.Time) {
+	changePassRecMu.Lock()
+	defer changePassRecMu.Unlock()
+	if rec, ok := changePassFails[ip]; ok {
+		if now.Sub(rec.lastLoginTime) >= time.Minute {
+			rec.hasLoginFailTimes = 1
+		} else {
+			rec.hasLoginFailTimes++
+		}
+		rec.lastLoginTime = now
+		return
+	}
+	if len(changePassFails) >= maxTrackedChangePassIPs {
+		return
+	}
+	changePassFails[ip] = &record{hasLoginFailTimes: 1, lastLoginTime: now}
+}
+
+func clearChangePassFailure(ip string) {
+	changePassRecMu.Lock()
+	delete(changePassFails, ip)
+	changePassRecMu.Unlock()
+}
 
 var allowedTunnelModes = map[string]bool{
 	"tcp":       true,
@@ -40,6 +94,98 @@ func (s *IndexController) Index() {
 	}
 	s.setInfo("dashboard")
 	s.display("index/index")
+}
+
+// SystemInfo returns live dashboard metrics as JSON for dynamic UI polling.
+func (s *IndexController) SystemInfo() {
+	if s.Ctx.Request.Method != http.MethodGet {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.Data["json"] = map[string]interface{}{"status": 0, "msg": "method not allowed"}
+		_ = s.ServeJSON()
+		return
+	}
+	s.Ctx.Output.Header("Cache-Control", "no-store")
+	if s.isAdmin() {
+		s.Data["json"] = server.GetDashboardData()
+	} else {
+		cid, _ := s.currentClientIDVal()
+		s.Data["json"] = server.GetUserDashboardData(cid)
+	}
+	_ = s.ServeJSON()
+}
+
+// ChangePassword allows an authenticated admin browser session (over HTTPS) to update
+// the server admin web_password and persist its bcrypt hash to nps.conf.
+func (s *IndexController) ChangePassword() {
+	if s.apiAuthed || !s.isAdmin() {
+		s.abortForbidden("forbidden")
+		return
+	}
+	if !IsRequestHTTPS(s.Ctx.Request) {
+		rejectInsecureHTTP(&s.Controller)
+		return
+	}
+	if s.Ctx.Request.Method == http.MethodGet {
+		s.Data["menu"] = "changepassword"
+		s.Data["web_username"] = beego.AppConfig.DefaultString("web_username", "")
+		s.setInfo("change password")
+		s.display("index/changepassword")
+		return
+	}
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
+	ip := resolveClientIP(s.Ctx.Request)
+	now := time.Now()
+	if !allowChangePassAttempt(ip, now) {
+		s.Ctx.Output.SetStatus(http.StatusTooManyRequests)
+		s.ajaxErr("too many failed attempts, please try again later")
+		return
+	}
+
+	oldPass := s.GetString("old_password")
+	newPass := s.GetString("new_password")
+	confirmPass := s.GetString("confirm_password")
+
+	if len(newPass) < 6 {
+		s.ajaxErr("password must be at least 6 characters")
+		return
+	}
+	if len(newPass) > 72 {
+		s.ajaxErr("password length must not exceed 72 bytes")
+		return
+	}
+	if !crypt.ConstantTimeEqual(newPass, confirmPass) {
+		s.ajaxErr("passwords do not match")
+		return
+	}
+
+	changePassCfgMu.Lock()
+	defer changePassCfgMu.Unlock()
+
+	cfgPass := beego.AppConfig.DefaultString("web_password", "")
+	if cfgPass != "" && !crypt.CheckPassword(cfgPass, oldPass) {
+		recordChangePassFailure(ip, now)
+		s.ajaxErr("current password is incorrect")
+		return
+	}
+
+	hashed, err := crypt.HashPassword(newPass)
+	if err != nil {
+		s.ajaxErr("failed to hash password")
+		return
+	}
+	cfgPath := common.GetActiveConfigPath()
+	if err := common.UpdateConfigKey(cfgPath, "web_password", hashed); err != nil {
+		s.ajaxErr("failed to save config: " + err.Error())
+		return
+	}
+	_ = beego.AppConfig.Set("web_password", hashed)
+	clearChangePassFailure(ip)
+	safeDestroySession(&s.Controller)
+	s.ajaxOk("password changed successfully")
 }
 
 func (s *IndexController) Help() {
@@ -108,6 +254,89 @@ func (s *IndexController) All() {
 	s.display("index/list")
 }
 
+func sanitizeFlow(f *file.Flow) *file.Flow {
+	if f == nil {
+		return nil
+	}
+	in, out := f.Snapshot()
+	f.RLock()
+	limit := f.FlowLimit
+	f.RUnlock()
+	return &file.Flow{
+		InletFlow:  in,
+		ExportFlow: out,
+		FlowLimit:  limit,
+	}
+}
+
+func sanitizeTarget(tgt *file.Target) *file.Target {
+	if tgt == nil {
+		return nil
+	}
+	tgt.RLock()
+	str := tgt.TargetStr
+	lp := tgt.LocalProxy
+	arr := append([]string(nil), tgt.TargetArr...)
+	tgt.RUnlock()
+	return &file.Target{
+		TargetStr:  str,
+		TargetArr:  arr,
+		LocalProxy: lp,
+	}
+}
+
+func sanitizeTunnel(t *file.Tunnel) *file.Tunnel {
+	if t == nil {
+		return nil
+	}
+	t.RLock()
+	cp := &file.Tunnel{
+		Id:         t.Id,
+		Port:       t.Port,
+		ServerIp:   t.ServerIp,
+		Mode:       t.Mode,
+		Status:     t.Status,
+		RunStatus:  t.RunStatus,
+		Client:     sanitizeClient(t.Client),
+		Ports:      t.Ports,
+		Flow:       sanitizeFlow(t.Flow),
+		Password:   t.Password,
+		Remark:     t.Remark,
+		TargetAddr: t.TargetAddr,
+		NoStore:    t.NoStore,
+		LocalPath:  t.LocalPath,
+		StripPre:   t.StripPre,
+		Target:     sanitizeTarget(t.Target),
+	}
+	t.RUnlock()
+	return cp
+}
+
+func sanitizeHost(h *file.Host) *file.Host {
+	if h == nil {
+		return nil
+	}
+	h.RLock()
+	cp := &file.Host{
+		Id:           h.Id,
+		Host:         h.Host,
+		HeaderChange: h.HeaderChange,
+		HostChange:   h.HostChange,
+		Location:     h.Location,
+		Remark:       h.Remark,
+		Scheme:       h.Scheme,
+		CertFilePath: h.CertFilePath,
+		KeyFilePath:  h.KeyFilePath,
+		NoStore:      h.NoStore,
+		IsClose:      h.IsClose,
+		Flow:         sanitizeFlow(h.Flow),
+		Client:       sanitizeClient(h.Client),
+		Target:       sanitizeTarget(h.Target),
+	}
+	h.RUnlock()
+	return cp
+}
+
 func (s *IndexController) GetTunnel() {
 	start, length := s.getAjaxParams()
 	taskType := s.GetString("type")
@@ -115,7 +344,11 @@ func (s *IndexController) GetTunnel() {
 	if !s.isAdmin() {
 		clientId, _ = s.currentClientIDVal()
 	}
-	list, cnt := server.GetTunnel(start, length, taskType, clientId, s.GetString("search"))
+	rawList, cnt := server.GetTunnel(start, length, taskType, clientId, s.GetString("search"))
+	list := make([]*file.Tunnel, 0, len(rawList))
+	for _, t := range rawList {
+		list = append(list, sanitizeTunnel(t))
+	}
 	s.ajaxTable(list, cnt, cnt, nil)
 }
 
@@ -199,7 +432,7 @@ func (s *IndexController) GetOneTunnel() {
 			}
 		}
 		data["code"] = 1
-		data["data"] = t
+		data["data"] = sanitizeTunnel(t)
 	}
 	s.Data["json"] = data
 	_ = s.ServeJSON()
@@ -363,7 +596,11 @@ func (s *IndexController) HostList() {
 	if !s.isAdmin() {
 		clientId, _ = s.currentClientIDVal()
 	}
-	list, cnt := file.GetDb().GetHost(start, length, clientId, s.GetString("search"))
+	rawList, cnt := file.GetDb().GetHost(start, length, clientId, s.GetString("search"))
+	list := make([]*file.Host, 0, len(rawList))
+	for _, h := range rawList {
+		list = append(list, sanitizeHost(h))
+	}
 	s.ajaxTable(list, cnt, cnt, nil)
 }
 
@@ -379,7 +616,7 @@ func (s *IndexController) GetHost() {
 					return
 				}
 			}
-			data["data"] = h
+			data["data"] = sanitizeHost(h)
 			data["code"] = 1
 		}
 		s.Data["json"] = data
