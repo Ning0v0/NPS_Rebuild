@@ -9,6 +9,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
+	"github.com/Ning0v0/NPS_Rebuild/server/test"
 	beego "github.com/beego/beego/v2/server/web"
 )
 
@@ -104,13 +105,13 @@ func TestGetTunnelDealClientDataAndDashboard(t *testing.T) {
 	})
 	db2 := file.InitDbForTest(tmp2)
 	stoppedT1 := &file.Tunnel{
-		Id:     1,
-		Port:   0,
-		Mode:   "secret",
+		Id:       1,
+		Port:     0,
+		Mode:     "secret",
 		Password: "secret-task-1",
-		Status: false,
-		Client: c,
-		Target: &file.Target{TargetStr: "127.0.0.1:80"},
+		Status:   false,
+		Client:   c,
+		Target:   &file.Target{TargetStr: "127.0.0.1:80"},
 	}
 	_ = db2.NewTask(stoppedT1)
 	InitFromCsv()
@@ -155,4 +156,37 @@ func TestShutdownClosesSharedPortMuxListener(t *testing.T) {
 		t.Fatalf("expected shared pmux port %d to be closed by Shutdown: %v", sharedPort, err)
 	}
 	_ = rebind.Close()
+}
+
+func TestGetTunnelAllClientsDashboardIPLimitAndSharedPmuxConfig(t *testing.T) {
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	_ = os.MkdirAll(confDir, 0755)
+	confPath := filepath.Join(confDir, "nps.conf")
+	body := "appname = nps\nrunmode = dev\nbridge_type = tcp\nbridge_port = 8024\nweb_port = 8024\nhttp_proxy_port = 8024\nhttps_proxy_port = 8024\nhttps_just_proxy = true\nip_limit = 1\n"
+	if err := os.WriteFile(confPath, []byte(body), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	if err := beego.LoadAppConfig("ini", confPath); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+
+	db := file.InitDbForTest(tmp)
+	c5 := &file.Client{Id: 5, VerifyKey: "vkey-srv-test-5", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewClient(c5)
+	defer func() { _ = db.DelClient(5) }()
+
+	_ = db.NewTask(&file.Tunnel{Id: 5, Port: 19222, Mode: "tcp", Status: false, Client: c5, Target: &file.Target{TargetStr: "127.0.0.1:22"}})
+	list, cnt := GetTunnel(0, 10, "", 0, "")
+	if cnt != 1 || len(list) != 1 || list[0].Id != 5 {
+		t.Fatalf("expected GetTunnel(type='', clientId=0) to return client 5 tunnel, got cnt=%d list=%+v", cnt, list)
+	}
+
+	dash := GetDashboardData()
+	if dash["ipLimit"] != "true" {
+		t.Fatalf("expected ipLimit='true' when ip_limit=1, got %v", dash["ipLimit"])
+	}
+
+	// Shared pmux ports on bridge_port must pass config check without fatal
+	test.TestServerConfig()
 }

@@ -17,8 +17,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
-	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/core/logs"
+	beego "github.com/beego/beego/v2/server/web"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
@@ -311,7 +311,9 @@ func StartTask(id int) error {
 	if err := AddTask(t); err != nil {
 		return err
 	}
+	t.Lock()
 	t.Status = true
+	t.Unlock()
 	_ = file.GetDb().UpdateTask(t)
 	return nil
 }
@@ -334,21 +336,29 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string) (
 	for _, key := range keys {
 		if value, ok := file.GetDb().JsonDb.Tasks.Load(key); ok {
 			v := value.(*file.Tunnel)
-			if v.Client == nil {
+			v.RLock()
+			vc := v.Client
+			vmode := v.Mode
+			vid := v.Id
+			vport := v.Port
+			vpwd := v.Password
+			vremark := v.Remark
+			v.RUnlock()
+			if vc == nil {
 				continue
 			}
-			if (typeVal != "" && v.Mode != typeVal || (clientId != 0 && v.Client.Id != clientId)) || (typeVal == "" && clientId != v.Client.Id) {
+			if (typeVal != "" && vmode != typeVal) || (clientId != 0 && vc.Id != clientId) {
 				continue
 			}
-			if search != "" && !(v.Id == common.GetIntNoErrByStr(search) || v.Port == common.GetIntNoErrByStr(search) || strings.Contains(v.Password, search) || strings.Contains(v.Remark, search)) {
+			if search != "" && !(vid == common.GetIntNoErrByStr(search) || vport == common.GetIntNoErrByStr(search) || strings.Contains(vpwd, search) || strings.Contains(vremark, search)) {
 				continue
 			}
 			cnt++
 			if Bridge != nil {
-				_, connected := Bridge.Client.Load(v.Client.Id)
-				v.Client.Lock()
-				v.Client.IsConnect = connected
-				v.Client.Unlock()
+				_, connected := Bridge.Client.Load(vc.Id)
+				vc.Lock()
+				vc.IsConnect = connected
+				vc.Unlock()
 			}
 			if start--; start < 0 {
 				if length--; length >= 0 {
@@ -566,11 +576,7 @@ func GetDashboardData() map[string]interface{} {
 	data["bridgeType"] = beego.AppConfig.DefaultString("bridge_type", "")
 	data["httpProxyPort"] = beego.AppConfig.DefaultString("http_proxy_port", "")
 	data["httpsProxyPort"] = beego.AppConfig.DefaultString("https_proxy_port", "")
-	ipLimit := beego.AppConfig.DefaultString("ip_limit", "")
-	if ipLimit == "" {
-		ipLimit = "false"
-	}
-	data["ipLimit"] = ipLimit
+	data["ipLimit"] = strconv.FormatBool(common.GetBoolByStr(beego.AppConfig.DefaultString("ip_limit", "")))
 	data["flowStoreInterval"] = beego.AppConfig.DefaultString("flow_store_interval", "")
 	data["serverIp"] = beego.AppConfig.DefaultString("p2p_ip", "")
 	data["p2pPort"] = beego.AppConfig.DefaultString("p2p_port", "")

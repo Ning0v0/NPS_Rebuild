@@ -26,6 +26,7 @@ const (
 	HTTP_CONNECT       = 677978
 	HTTP_OPTIONS       = 798084
 	HTTP_TRACE         = 848265
+	HTTP_PATCH         = 806584
 	CLIENT             = 848384
 	ACCEPT_TIME_OUT    = 10 * time.Second
 	maxPmuxHeaderLines = 100
@@ -82,9 +83,16 @@ func (pMux *PortMux) Start() error {
 		for {
 			conn, err := l.Accept()
 			if err != nil {
-				logs.Warn(err)
-				_ = pMux.Close()
-				return
+				pMux.mu.Lock()
+				closed := pMux.isClose
+				pMux.mu.Unlock()
+				if closed || errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "use of closed network connection") {
+					_ = pMux.Close()
+					return
+				}
+				logs.Warn("pmux accept error: %v", err)
+				time.Sleep(50 * time.Millisecond)
+				continue
 			}
 			go pMux.process(conn)
 		}
@@ -105,7 +113,7 @@ func (pMux *PortMux) process(conn net.Conn) {
 	var buffer bytes.Buffer
 	var readMore = false
 	switch common.BytesToNum(buf) {
-	case HTTP_CONNECT, HTTP_DELETE, HTTP_GET, HTTP_HEAD, HTTP_OPTIONS, HTTP_POST, HTTP_PUT, HTTP_TRACE: // http and manager
+	case HTTP_CONNECT, HTTP_DELETE, HTTP_GET, HTTP_HEAD, HTTP_OPTIONS, HTTP_PATCH, HTTP_POST, HTTP_PUT, HTTP_TRACE: // http and manager
 		buffer.Reset()
 		r := bufio.NewReader(io.LimitReader(conn, maxPmuxHeaderBytes))
 		buffer.Write(buf)

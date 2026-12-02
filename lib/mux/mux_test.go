@@ -245,3 +245,68 @@ func TestMuxRejectsEmptyDataFrameAndSupportsConcurrentWrite(t *testing.T) {
 	}
 	muxPack.Put(pack)
 }
+
+func TestMuxReadDeadlineTimeoutKeepsStreamAndSendWindowAllowNonBlocking(t *testing.T) {
+	// 1. Verify sendWindow.allow never deadlocks on a full/unread buffered setSizeCh
+	sw := new(sendWindow)
+	sw.New(nil)
+	sw.allow()
+	sw.allow() // must not block when setSizeCh already has a signal
+
+	// 2. Verify duplicate stream ID detection in connQueue
+	q := new(connQueue)
+	q.New()
+	cStub1 := &conn{connId: 42}
+	cStub2 := &conn{connId: 43}
+	q.Push(cStub1)
+	q.Push(cStub2)
+	if q.Len() != 2 || !q.Contains(42) || !q.Contains(43) || q.Contains(99) {
+		t.Fatalf("unexpected queue state len=%d contains42=%v contains99=%v", q.Len(), q.Contains(42), q.Contains(99))
+	}
+
+	// 3. Verify SetReadDeadline timeout does NOT permanently close the receiveWindow
+	c1, c2 := net.Pipe()
+	mSrv := NewMux(c1, "tcp", 60)
+	mCli := NewMux(c2, "tcp", 60)
+	defer mSrv.Close()
+	defer mCli.Close()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if sc, err := mSrv.Accept(); err == nil {
+			accepted <- sc
+		}
+	}()
+
+	cc, err := mCli.NewConn()
+	if err != nil {
+		t.Fatalf("NewConn: %v", err)
+	}
+	defer cc.Close()
+	sc := <-accepted
+	defer sc.Close()
+
+	if err := sc.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	buf := make([]byte, 16)
+	if _, err := sc.Read(buf); err == nil {
+		t.Fatal("expected read deadline timeout error")
+	}
+
+	// Stream must still deliver subsequent writes once deadline is extended
+	if err := sc.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("extend SetReadDeadline: %v", err)
+	}
+	want := []byte("alive-after-timeout")
+	if _, err := cc.Write(want); err != nil {
+		t.Fatalf("write after timeout: %v", err)
+	}
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(sc, got); err != nil {
+		t.Fatalf("expected stream to remain usable after read timeout, got err: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

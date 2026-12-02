@@ -347,22 +347,27 @@ func copyStaticFile(srcPath, bin string) string {
 	}
 	binPath, _ := filepath.Abs(os.Args[0])
 	if !common.IsWindows() {
+		updateDest := "/usr/bin/" + bin + "-update"
 		if _, err := copyFile(filepath.Join(srcPath, bin), "/usr/bin/"+bin); err != nil {
 			if _, err := copyFile(filepath.Join(srcPath, bin), "/usr/local/bin/"+bin); err != nil {
 				log.Fatalln(err)
-			} else {
-				copyFile(filepath.Join(srcPath, bin), "/usr/local/bin/"+bin+"-update")
-				chMod("/usr/local/bin/"+bin+"-update", 0755)
-				binPath = "/usr/local/bin/" + bin
 			}
+			binPath = "/usr/local/bin/" + bin
+			updateDest = "/usr/local/bin/" + bin + "-update"
 		} else {
-			copyFile(filepath.Join(srcPath, bin), "/usr/bin/"+bin+"-update")
-			chMod("/usr/bin/"+bin+"-update", 0755)
 			binPath = "/usr/bin/" + bin
 		}
+		if _, err := copyFile(filepath.Join(srcPath, bin), updateDest); err != nil {
+			log.Fatalln(err)
+		}
+		chMod(updateDest, 0755)
 	} else {
-		copyFile(filepath.Join(srcPath, bin+".exe"), filepath.Join(common.GetAppPath(), bin+"-update.exe"))
-		copyFile(filepath.Join(srcPath, bin+".exe"), filepath.Join(common.GetAppPath(), bin+".exe"))
+		if _, err := copyFile(filepath.Join(srcPath, bin+".exe"), filepath.Join(common.GetAppPath(), bin+"-update.exe")); err != nil {
+			log.Fatalln(err)
+		}
+		if _, err := copyFile(filepath.Join(srcPath, bin+".exe"), filepath.Join(common.GetAppPath(), bin+".exe")); err != nil {
+			log.Fatalln(err)
+		}
 	}
 	chMod(binPath, 0755)
 	return binPath
@@ -470,26 +475,73 @@ func CopyDir(srcPath string, destPath string) error {
 	return err
 }
 
-// copyFile creates parent directories with 0755 and copies src to dest.
+// copyFile creates parent directories with 0755 and copies src to dest atomically.
 func copyFile(src, dest string) (w int64, err error) {
 	srcFile, err := os.Open(src)
 	if err != nil {
-		return
-	}
-	defer srcFile.Close()
-	if err = os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return 0, err
 	}
-	dstFile, err := os.Create(dest)
-	if err != nil {
-		return
-	}
-	defer dstFile.Close()
+	defer srcFile.Close()
 
-	return io.Copy(dstFile, srcFile)
+	destDir := filepath.Dir(dest)
+	if err = os.MkdirAll(destDir, 0755); err != nil {
+		return 0, err
+	}
+	tmpFile, err := os.CreateTemp(destDir, ".tmp-*")
+	if err != nil {
+		return 0, err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if srcInfo, statErr := srcFile.Stat(); statErr == nil && srcInfo.Mode().Perm() != 0 {
+		if chmodErr := tmpFile.Chmod(srcInfo.Mode().Perm()); chmodErr != nil && !common.IsWindows() {
+			_ = tmpFile.Close()
+			return 0, chmodErr
+		}
+	}
+	if w, err = io.Copy(tmpFile, srcFile); err != nil {
+		_ = tmpFile.Close()
+		return 0, err
+	}
+	if err = tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return 0, err
+	}
+	if err = tmpFile.Close(); err != nil {
+		return 0, err
+	}
+	if err = os.Rename(tmpPath, dest); err != nil {
+		// On Windows a running target binary cannot be overwritten directly,
+		// so rename it to a temporary .old backup before swapping in the new file.
+		if common.IsWindows() {
+			oldPath := dest + ".old"
+			_ = os.Remove(oldPath)
+			if _, statErr := os.Stat(dest); statErr == nil {
+				if moveErr := os.Rename(dest, oldPath); moveErr == nil {
+					if retryErr := os.Rename(tmpPath, dest); retryErr == nil {
+						cleanup = false
+						_ = os.Remove(oldPath)
+						return w, nil
+					} else {
+						_ = os.Rename(oldPath, dest)
+						err = retryErr
+					}
+				}
+			}
+		}
+		return 0, err
+	}
+	cleanup = false
+	return w, nil
 }
 
-//检测文件夹路径时候存在
+// 检测文件夹路径时候存在
 func pathExists(path string) (bool, error) {
 	_, err := os.Stat(path)
 	if err == nil {

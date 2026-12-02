@@ -89,8 +89,17 @@ func (s *Client) CutConn() {
 	atomic.AddInt32(&s.NowConn, 1)
 }
 
+// AddConn decrements the active connection count, clamped at zero.
 func (s *Client) AddConn() {
-	atomic.AddInt32(&s.NowConn, -1)
+	for {
+		cur := atomic.LoadInt32(&s.NowConn)
+		if cur <= 0 {
+			return
+		}
+		if atomic.CompareAndSwapInt32(&s.NowConn, cur, cur-1) {
+			return
+		}
+	}
 }
 
 func (s *Client) GetConn() bool {
@@ -112,9 +121,17 @@ func (s *Client) GetConn() bool {
 func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Client != nil && v.Client.Id == s.Id && v.Port == t.Port && t.Port != 0 {
-			exist = true
-			return false
+		v.RLock()
+		vc := v.Client
+		vport := v.Port
+		vmode := v.Mode
+		vpwd := v.Password
+		v.RUnlock()
+		if vc != nil && vc.Id == s.Id {
+			if (vport == t.Port && t.Port != 0) || ((t.Mode == "secret" || t.Mode == "p2p") && t.Password != "" && vmode == t.Mode && vpwd == t.Password) {
+				exist = true
+				return false
+			}
 		}
 		return true
 	})
@@ -124,7 +141,10 @@ func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
 func (s *Client) GetTunnelNum() (num int) {
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Client != nil && v.Client.Id == s.Id {
+		v.RLock()
+		vc := v.Client
+		v.RUnlock()
+		if vc != nil && vc.Id == s.Id {
 			num++
 		}
 		return true
@@ -134,17 +154,16 @@ func (s *Client) GetTunnelNum() (num int) {
 
 func (s *Client) HasHost(h *Host) bool {
 	var has bool
-	targetLoc := h.Location
-	if targetLoc == "" {
-		targetLoc = "/"
-	}
+	targetLoc := NormalizeLocation(h.Location)
 	GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		existingLoc := v.Location
-		if existingLoc == "" {
-			existingLoc = "/"
-		}
-		if v.Client != nil && v.Client.Id == s.Id && strings.EqualFold(v.Host, h.Host) && targetLoc == existingLoc {
+		v.RLock()
+		vc := v.Client
+		vhost := v.Host
+		vloc := v.Location
+		v.RUnlock()
+		existingLoc := NormalizeLocation(vloc)
+		if vc != nil && vc.Id == s.Id && strings.EqualFold(vhost, h.Host) && targetLoc == existingLoc {
 			has = true
 			return false
 		}

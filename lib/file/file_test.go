@@ -265,3 +265,59 @@ func TestGetInfoByHostDeterministicExactPrecedenceAndConcurrentSafe(t *testing.T
 		t.Fatalf("expected negative quotas clamped on load, got %+v", loadedCli)
 	}
 }
+
+func TestAddConnClampsZeroHostLocationAndSecretHasTunnel(t *testing.T) {
+	db := InitDbForTest(t.TempDir())
+	c := &Client{
+		Id:        10,
+		VerifyKey: "vkey-reg-10",
+		Status:    true,
+		RateLimit: MaxRateLimitKB + 99999,
+		Cnf:       &Config{},
+		Flow:      &Flow{},
+	}
+	if err := db.NewClient(c); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = db.DelClient(c.Id) }()
+
+	if c.RateLimit != MaxRateLimitKB {
+		t.Fatalf("expected RateLimit clamped to MaxRateLimitKB (%d), got %d", MaxRateLimitKB, c.RateLimit)
+	}
+
+	// AddConn must never decrement NowConn below zero
+	c.AddConn()
+	if got := atomic.LoadInt32(&c.NowConn); got != 0 {
+		t.Fatalf("expected NowConn to remain 0 on AddConn underflow, got %d", got)
+	}
+	c.CutConn()
+	c.AddConn()
+	c.AddConn()
+	if got := atomic.LoadInt32(&c.NowConn); got != 0 {
+		t.Fatalf("expected NowConn == 0 after matched CutConn/AddConn, got %d", got)
+	}
+
+	// Host Location normalization ensures "api" and "/api/" conflict cleanly
+	h1 := &Host{Id: 10, Host: "norm.example.com", Scheme: "all", Location: "/api/", Client: c, Target: &Target{TargetStr: "127.0.0.1:8080"}}
+	if err := db.NewHost(h1); err != nil {
+		t.Fatalf("NewHost h1: %v", err)
+	}
+	if h1.Location != "/api" {
+		t.Fatalf("expected canonicalized Location '/api', got %q", h1.Location)
+	}
+	if !db.IsHostExist(&Host{Host: "norm.example.com", Scheme: "http", Location: "api"}) {
+		t.Fatal("expected IsHostExist to treat 'api' as equivalent to '/api'")
+	}
+
+	// HasTunnel must recognize secret/p2p tunnels by Mode+Password even when Port == 0
+	secTun := &Tunnel{Id: 10, Port: 0, Mode: "secret", Password: "sec-match-password", Client: c, Target: &Target{TargetStr: "127.0.0.1:22"}}
+	if err := db.NewTask(secTun); err != nil {
+		t.Fatalf("NewTask secret: %v", err)
+	}
+	if !c.HasTunnel(&Tunnel{Mode: "secret", Password: "sec-match-password"}) {
+		t.Fatal("expected HasTunnel to match existing same-client secret tunnel with Port == 0")
+	}
+	if c.HasTunnel(&Tunnel{Mode: "p2p", Password: "sec-match-password"}) {
+		t.Fatal("expected HasTunnel not to confuse secret mode with p2p mode")
+	}
+}

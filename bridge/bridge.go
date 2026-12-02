@@ -1,10 +1,10 @@
 package bridge
 
 import (
-	nps_mux "github.com/Ning0v0/NPS_Rebuild/lib/mux"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	nps_mux "github.com/Ning0v0/NPS_Rebuild/lib/mux"
 	"net"
 	"strconv"
 	"strings"
@@ -18,8 +18,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
 	"github.com/Ning0v0/NPS_Rebuild/server/tool"
-	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/core/logs"
+	beego "github.com/beego/beego/v2/server/web"
 )
 
 type Client struct {
@@ -79,6 +79,7 @@ type Bridge struct {
 	stopOnce       sync.Once
 	listenerMu     sync.Mutex
 	listener       net.Listener
+	clientOpMu     sync.Mutex
 	authFailMu     sync.Mutex
 	authFails      map[string]*authFailRecord
 }
@@ -189,7 +190,11 @@ func (s *Bridge) StartTunnel() error {
 	go s.ping()
 	if s.tunnelType == "kcp" {
 		logs.Info("server start, the bridge type is %s, the bridge port is %d", s.tunnelType, s.TunnelPort)
-		addr := net.JoinHostPort(beego.AppConfig.DefaultString("bridge_ip", ""), beego.AppConfig.DefaultString("bridge_port", ""))
+		bridgePort := beego.AppConfig.DefaultString("bridge_port", "")
+		if bridgePort == "" {
+			bridgePort = strconv.Itoa(s.TunnelPort)
+		}
+		addr := net.JoinHostPort(beego.AppConfig.DefaultString("bridge_ip", ""), bridgePort)
 		return conn.NewKcpListenerAndProcessWithSetter(addr, func(l net.Listener) {
 			s.listenerMu.Lock()
 			s.listener = l
@@ -213,7 +218,7 @@ func (s *Bridge) StartTunnel() error {
 	return nil
 }
 
-//get health information form client
+// get health information form client
 func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn) {
 	for {
 		if info, status, err := c.GetHealthInfo(); err != nil {
@@ -259,10 +264,10 @@ func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn) {
 			})
 		}
 	}
-	s.DelClient(id)
+	s.delClientIfSignal(id, c)
 }
 
-//验证失败，返回错误验证flag，并且关闭连接
+// 验证失败，返回错误验证flag，并且关闭连接
 func (s *Bridge) verifyError(c *conn.Conn) {
 	_, _ = c.Write([]byte(common.VERIFY_EER))
 	_ = c.Close()
@@ -326,26 +331,60 @@ func (s *Bridge) cliProcess(c *conn.Conn) {
 	}
 }
 
-func (s *Bridge) DelClient(id int) {
-	if v, ok := s.Client.LoadAndDelete(id); ok {
-		v.(*Client).CloseAll()
-		if file.GetDb().IsPubClient(id) {
-			return
-		}
-		if c, err := file.GetDb().GetClient(id); err == nil {
-			select {
-			case s.CloseClient <- c.Id:
-			case <-s.stopCh:
-			case <-time.After(100 * time.Millisecond):
-				if c.NoStore {
-					_ = file.GetDb().DelClient(c.Id)
-				}
+func (s *Bridge) notifyClientClosed(id int) {
+	if file.GetDb().IsPubClient(id) {
+		return
+	}
+	if c, err := file.GetDb().GetClient(id); err == nil {
+		select {
+		case s.CloseClient <- c.Id:
+		case <-s.stopCh:
+		case <-time.After(100 * time.Millisecond):
+			if c.NoStore {
+				_ = file.GetDb().DelClient(c.Id)
 			}
 		}
 	}
 }
 
-//use different
+func (s *Bridge) DelClient(id int) {
+	s.clientOpMu.Lock()
+	v, ok := s.Client.LoadAndDelete(id)
+	s.clientOpMu.Unlock()
+	if ok {
+		v.(*Client).CloseAll()
+		s.notifyClientClosed(id)
+	}
+}
+
+// delClientIfSignal deletes client id only if its current signal connection still equals sig,
+// preventing an exiting reader goroutine from tearing down a newer reconnected session.
+func (s *Bridge) delClientIfSignal(id int, sig *conn.Conn) {
+	if sig == nil {
+		s.DelClient(id)
+		return
+	}
+	s.clientOpMu.Lock()
+	v, ok := s.Client.Load(id)
+	if !ok {
+		s.clientOpMu.Unlock()
+		return
+	}
+	cl := v.(*Client)
+	cl.mu.Lock()
+	same := cl.signal == sig
+	cl.mu.Unlock()
+	if !same {
+		s.clientOpMu.Unlock()
+		return
+	}
+	s.Client.Delete(id)
+	s.clientOpMu.Unlock()
+	cl.CloseAll()
+	s.notifyClientClosed(id)
+}
+
+// use different
 func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 	isPub := file.GetDb().IsPubClient(id)
 	switch typeVal {
@@ -359,18 +398,25 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			_ = tcpConn.SetKeepAlive(true)
 			_ = tcpConn.SetKeepAlivePeriod(5 * time.Second)
 		}
+		s.clientOpMu.Lock()
+		var oldSig *conn.Conn
+		var oldClient *Client
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(nil, nil, c, vs)); loaded {
 			cl := v.(*Client)
+			oldClient = cl
 			cl.mu.Lock()
-			oldSig := cl.signal
+			oldSig = cl.signal
 			cl.signal = c
 			cl.Version = vs
 			cl.retryTime = 0
 			cl.mu.Unlock()
-			if oldSig != nil {
-				_, _ = oldSig.WriteClose()
-				_ = oldSig.Close()
-			}
+		}
+		s.clientOpMu.Unlock()
+		if oldSig != nil {
+			oldClient.sigWriteMu.Lock()
+			_, _ = oldSig.WriteClose()
+			oldClient.sigWriteMu.Unlock()
+			_ = oldSig.Close()
 		}
 		go s.GetHealthFromClient(id, c)
 		logs.Info("clientId %d connection succeeded, address:%s ", id, c.Conn.RemoteAddr())
@@ -380,16 +426,19 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			return
 		}
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
+		s.clientOpMu.Lock()
+		var oldMux *nps_mux.Mux
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(muxConn, nil, nil, vs)); loaded {
 			cl := v.(*Client)
 			cl.mu.Lock()
-			oldMux := cl.tunnel
+			oldMux = cl.tunnel
 			cl.tunnel = muxConn
 			cl.retryTime = 0
 			cl.mu.Unlock()
-			if oldMux != nil {
-				_ = oldMux.Close()
-			}
+		}
+		s.clientOpMu.Unlock()
+		if oldMux != nil {
+			_ = oldMux.Close()
 		}
 	case common.WORK_CONFIG:
 		client, err := file.GetDb().GetClient(id)
@@ -433,21 +482,25 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			return
 		}
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
+		s.clientOpMu.Lock()
+		var oldFile *nps_mux.Mux
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(nil, muxConn, nil, vs)); loaded {
 			cl := v.(*Client)
 			cl.mu.Lock()
-			oldFile := cl.file
+			oldFile = cl.file
 			cl.file = muxConn
 			cl.mu.Unlock()
-			if oldFile != nil {
-				_ = oldFile.Close()
-			}
+		}
+		s.clientOpMu.Unlock()
+		if oldFile != nil {
+			_ = oldFile.Close()
 		}
 	case common.WORK_P2P:
 		defer c.Close()
 		if b, err := c.GetShortContent(32); err != nil {
 			logs.Error("p2p error,", err.Error())
 		} else if t := file.GetDb().GetTaskByMd5Password(string(b)); t == nil || t.Client == nil || !t.Status || t.Mode != "p2p" {
+			s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
 			logs.Error("p2p error, failed to match the key successfully")
 		} else {
 			if v, ok := s.Client.Load(t.Client.Id); !ok {
@@ -647,16 +700,20 @@ loop:
 				}
 				file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 					v := value.(*file.Host)
+					v.RLock()
 					if v.Client != nil && v.Client.Id == id {
 						str += v.Remark + common.CONN_DATA_SEQ
 					}
+					v.RUnlock()
 					return true
 				})
 				file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 					v := value.(*file.Tunnel)
+					v.RLock()
 					if _, ok := s.runList.Load(v.Id); ok && v.Client != nil && v.Client.Id == id {
 						str += v.Remark + common.CONN_DATA_SEQ
 					}
+					v.RUnlock()
 					return true
 				})
 				_ = binary.Write(c, binary.LittleEndian, int32(len([]byte(str))))
@@ -705,7 +762,9 @@ loop:
 			}
 			_ = c.WriteAddOk()
 			_, _ = c.Write([]byte(client.VerifyKey))
-			s.Client.Store(client.Id, NewClient(nil, nil, nil, ""))
+			s.clientOpMu.Lock()
+			s.Client.LoadOrStore(client.Id, NewClient(nil, nil, nil, ""))
+			s.clientOpMu.Unlock()
 		case common.NEW_HOST:
 			if client == nil || addedItems >= maxConfigSessionItems {
 				fail = true
@@ -790,7 +849,7 @@ loop:
 				_ = c.WriteAddFail()
 				break loop
 			} else if t.Mode == "secret" || t.Mode == "p2p" {
-				ports = append(ports, 0)
+				ports = []int{0}
 			}
 			if len(ports) == 0 || addedItems+len(ports) > maxConfigSessionItems {
 				fail = true

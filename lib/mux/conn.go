@@ -342,7 +342,12 @@ copyData:
 		Self.element, err = Self.bufQueue.Pop()
 		Self.off = 0
 		if err != nil {
-			Self.CloseWindow()
+			if errors.Is(err, io.EOF) {
+				Self.CloseWindow()
+			}
+			if n > 0 && !errors.Is(err, io.EOF) {
+				return n, nil
+			}
 			return
 		}
 	}
@@ -447,7 +452,7 @@ type sendWindow struct {
 }
 
 func (Self *sendWindow) New(mux *Mux) {
-	Self.setSizeCh = make(chan struct{})
+	Self.setSizeCh = make(chan struct{}, 1)
 	Self.maxSizeDone = Self.pack(maximumSegmentSize*30, 0, false)
 	Self.mux = mux
 	Self.window.New()
@@ -515,7 +520,7 @@ func (Self *sendWindow) allow() {
 	select {
 	case Self.setSizeCh <- struct{}{}:
 		return
-	case <-Self.closeOpCh:
+	default:
 		return
 	}
 }

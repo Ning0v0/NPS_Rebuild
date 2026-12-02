@@ -2,6 +2,7 @@ package rate
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,6 +12,7 @@ type Rate struct {
 	bucketSize        int64
 	bucketSurplusSize int64
 	bucketAddSize     int64
+	consumedBytes     int64
 	stopChan          chan struct{}
 	stopOnce          sync.Once
 	NowRate           int64
@@ -27,6 +29,8 @@ func (s *Rate) MarshalJSON() ([]byte, error) {
 func NewRate(addSize int64) *Rate {
 	if addSize <= 0 {
 		addSize = 1
+	} else if addSize > math.MaxInt64/2 {
+		addSize = math.MaxInt64 / 2
 	}
 	return &Rate{
 		bucketSize:        addSize * 2,
@@ -111,6 +115,7 @@ func (s *Rate) tryTake(need int64) bool {
 			return false
 		}
 		if atomic.CompareAndSwapInt64(&s.bucketSurplusSize, surplus, surplus-need) {
+			atomic.AddInt64(&s.consumedBytes, need)
 			return true
 		}
 	}
@@ -122,12 +127,8 @@ func (s *Rate) session() {
 	for {
 		select {
 		case <-ticker.C:
-			surplus := atomic.LoadInt64(&s.bucketSurplusSize)
-			if rs := s.bucketAddSize - surplus; rs > 0 {
-				atomic.StoreInt64(&s.NowRate, rs)
-			} else {
-				atomic.StoreInt64(&s.NowRate, s.bucketSize-surplus)
-			}
+			consumed := atomic.SwapInt64(&s.consumedBytes, 0)
+			atomic.StoreInt64(&s.NowRate, consumed)
 			s.add(s.bucketAddSize)
 		case <-s.stopChan:
 			return

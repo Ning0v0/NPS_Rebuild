@@ -24,8 +24,8 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/daemon"
-	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/core/logs"
+	beego "github.com/beego/beego/v2/server/web"
 
 	"github.com/kardianos/service"
 )
@@ -234,7 +234,9 @@ func run() {
 	logs.Info("the version of server is %s ,allow client core version to be %s", version.VERSION, version.GetVersion())
 	warnInsecureDefaults()
 	connection.InitConnectionService()
-	if err := crypt.InitTlsFromFiles(beego.AppConfig.DefaultString("bridge_tls_cert_file", ""), beego.AppConfig.DefaultString("bridge_tls_key_file", "")); err != nil {
+	bridgeCert := common.ResolveConfigPath(beego.AppConfig.DefaultString("bridge_tls_cert_file", ""))
+	bridgeKey := common.ResolveConfigPath(beego.AppConfig.DefaultString("bridge_tls_key_file", ""))
+	if err := crypt.InitTlsFromFiles(bridgeCert, bridgeKey); err != nil {
 		logs.Warn("load bridge TLS certificate failed (%v), falling back to ephemeral self-signed certificate", err)
 		crypt.InitTls()
 	}

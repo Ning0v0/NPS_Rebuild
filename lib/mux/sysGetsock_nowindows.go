@@ -7,8 +7,6 @@ import (
 	"syscall"
 )
 
-const defaultSockBufSize = 5 * 1024 * 1024
-
 // getSockBufSize inspects SO_RCVBUF via SyscallConn without calling File() (which dup'd and leaked FDs).
 func getSockBufSize(c net.Conn) int {
 	sc, ok := c.(syscall.Conn)

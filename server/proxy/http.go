@@ -230,6 +230,10 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 		s.writeErrorPage(w, http.StatusNotFound)
 		return
 	}
+	if host.Client == nil || host.Target == nil {
+		s.writeErrorPage(w, http.StatusBadGateway)
+		return
+	}
 	if err := s.CheckFlowAndConnNum(host.Client); err != nil {
 		logs.Warn("client id %d, host id %d, error %s, when %s connection", host.Client.Id, host.Id, err.Error(), scheme)
 		http.Error(w, "service unavailable", http.StatusTooManyRequests)
@@ -237,8 +241,14 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 	}
 	defer host.Client.AddConn()
 
-	if host.Client.Cnf != nil && host.Client.Cnf.U != "" && host.Client.Cnf.P != "" {
-		if !common.CheckAuth(r, host.Client.Cnf.U, host.Client.Cnf.P) {
+	host.Client.RLock()
+	clientCnf := host.Client.Cnf
+	clientID := host.Client.Id
+	clientRate := host.Client.Rate
+	host.Client.RUnlock()
+
+	if clientCnf != nil && clientCnf.U != "" && clientCnf.P != "" {
+		if !common.CheckAuth(r, clientCnf.U, clientCnf.P) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="easyProxy"`)
 			http.Error(w, "401 Unauthorized", http.StatusUnauthorized)
 			return
@@ -279,18 +289,25 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	isCrypt, isCompress := false, false
+	if clientCnf != nil {
+		isCrypt = clientCnf.Crypt
+		isCompress = clientCnf.Compress
+	}
+	localProxy := host.Target.LocalProxy
+
 	// Build single-request ReverseProxy whose DialContext tunnels through NPS bridge
 	transport := &http.Transport{
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 60 * time.Second,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			lk := conn.NewLink(common.CONN_TCP, targetAddr, host.Client.Cnf.Crypt, host.Client.Cnf.Compress, r.RemoteAddr, host.Target.LocalProxy)
-			rawTarget, dialErr := s.bridge.SendLinkInfo(host.Client.Id, lk, nil)
+			lk := conn.NewLink(common.CONN_TCP, targetAddr, isCrypt, isCompress, r.RemoteAddr, localProxy)
+			rawTarget, dialErr := s.bridge.SendLinkInfo(clientID, lk, nil)
 			if dialErr != nil {
 				logs.Notice("connect to target %s error %s", lk.Host, dialErr)
 				return nil, dialErr
 			}
-			rw := conn.GetConn(rawTarget, lk.Crypt, lk.Compress, host.Client.Rate, true)
+			rw := conn.GetConn(rawTarget, lk.Crypt, lk.Compress, clientRate, true)
 			return &flowNetConn{
 				rw:   rw,
 				raw:  rawTarget,

@@ -28,7 +28,7 @@ type TunnelModeServer struct {
 	closed   bool
 }
 
-//tcp|http|host
+// tcp|http|host
 func NewTunnelModeServer(process process, bridge NetBridge, task *file.Tunnel) *TunnelModeServer {
 	s := new(TunnelModeServer)
 	s.bridge = bridge
@@ -37,7 +37,7 @@ func NewTunnelModeServer(process process, bridge NetBridge, task *file.Tunnel) *
 	return s
 }
 
-//开始
+// 开始
 func (s *TunnelModeServer) Start() error {
 	l, err := net.Listen("tcp", net.JoinHostPort(s.task.ServerIp, strconv.Itoa(s.task.Port)))
 	if err != nil {
@@ -64,7 +64,7 @@ func (s *TunnelModeServer) Start() error {
 	return nil
 }
 
-//close
+// close
 func (s *TunnelModeServer) Close() error {
 	s.mu.Lock()
 	s.closed = true
@@ -76,7 +76,7 @@ func (s *TunnelModeServer) Close() error {
 	return nil
 }
 
-//web管理方式
+// web管理方式
 type WebServer struct {
 	BaseServer
 	mu       sync.Mutex
@@ -85,7 +85,7 @@ type WebServer struct {
 	stopOnce sync.Once
 }
 
-//开始
+// 开始
 func (s *WebServer) Start() error {
 	p, _ := beego.AppConfig.Int("web_port")
 	if p == 0 {
@@ -130,6 +130,7 @@ func (s *WebServer) Start() error {
 			SessionIDPrefix:         beego.BConfig.WebConfig.Session.SessionIDPrefix,
 		}
 		if beego.GlobalSessions, err = session.NewManager(beego.BConfig.WebConfig.Session.SessionProvider, sessConf); err != nil {
+			_ = l.Close()
 			return err
 		}
 		go beego.GlobalSessions.GC()
@@ -144,8 +145,8 @@ func (s *WebServer) Start() error {
 		s.httpSrv = srv
 		s.mu.Unlock()
 		if openSSL {
-			keyPath := beego.AppConfig.DefaultString("web_key_file", "")
-			certPath := beego.AppConfig.DefaultString("web_cert_file", "")
+			keyPath := common.ResolveConfigPath(beego.AppConfig.DefaultString("web_key_file", ""))
+			certPath := common.ResolveConfigPath(beego.AppConfig.DefaultString("web_cert_file", ""))
 			err = srv.ServeTLS(l, certPath, keyPath)
 		} else {
 			err = srv.Serve(l)
@@ -173,7 +174,7 @@ func (s *WebServer) Close() error {
 	return nil
 }
 
-//new
+// new
 func NewWebServer(bridge *bridge.Bridge) *WebServer {
 	s := &WebServer{
 		stopCh: make(chan struct{}),
@@ -184,8 +185,12 @@ func NewWebServer(bridge *bridge.Bridge) *WebServer {
 
 type process func(c *conn.Conn, s *TunnelModeServer) error
 
-//tcp proxy
+// tcp proxy
 func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
+	if s.task == nil || s.task.Target == nil || s.task.Client == nil {
+		_ = c.Close()
+		return errors.New("tunnel task target or client not configured")
+	}
 	targetAddr, err := s.task.Target.GetRandomTarget()
 	if err != nil {
 		c.Close()
@@ -195,7 +200,7 @@ func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
 	return s.DealClient(c, s.task.Client, targetAddr, nil, common.CONN_TCP, nil, s.task.Flow, s.task.Target.LocalProxy)
 }
 
-//http proxy
+// http proxy
 func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	_, addr, rb, err, r := c.GetHost()

@@ -40,7 +40,7 @@
     $('#table').bootstrapTable({
         toolbar: "#toolbar",
         method: 'post', // 服务器数据的请求方式 get or post
-        url: window.location, // 服务器数据的加载地址
+        url: window.location.href, // 服务器数据的加载地址
         queryParams: function (params) {
             return {
                 "offset": params.offset,
@@ -88,7 +88,7 @@
                 visible: true//false表示不显示
             },
             {
-                field: 'Id',//域值
+                field: 'Client.Id',//域值
                 title: '<span langtag="word-clientid"></span>',//标题
                 halign: 'center',
                 visible: true,//false表示不显示

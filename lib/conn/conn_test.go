@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 )
 
@@ -172,5 +173,25 @@ func TestGetHostRejectsEmptyHost(t *testing.T) {
 	_, addr, _, err, _ := nc.GetHost()
 	if err == nil {
 		t.Fatalf("expected error for HTTP request missing Host header, got addr=%q", addr)
+	}
+}
+
+func TestReadFlagAndShortContent(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+
+	go func() {
+		_, _ = c1.Write([]byte(common.WORK_MAIN))
+		_, _ = c1.Write([]byte("hi"))
+		_ = c1.Close()
+	}()
+
+	nc := NewConn(c2)
+	flag, err := nc.ReadFlag()
+	if err != nil || flag != common.WORK_MAIN {
+		t.Fatalf("expected flag=%q nil err, got flag=%q err=%v", common.WORK_MAIN, flag, err)
+	}
+	if _, err := nc.ReadFlag(); err == nil {
+		t.Fatal("expected error reading truncated 4-byte flag on closed peer")
 	}
 }

@@ -1002,3 +1002,88 @@ web_password = adminpass
 		t.Fatalf("style.css still imports external fonts.googleapis.com blocked by CSP")
 	}
 }
+
+func TestEditMissingIDsNoPanicWhitespaceUsernameReassignQuotaAndLocationNorm(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+`)
+	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{
+		"username": {"admin"},
+		"password": {"adminpass"},
+	}, nil, nil)
+	if loginRR.Code != http.StatusOK {
+		t.Fatalf("admin login failed: %d", loginRR.Code)
+	}
+	cookies := loginRR.Result().Cookies()
+	pageRR := doReq(http.MethodGet, "/client/list", nil, cookies, nil)
+	re := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`)
+	m := re.FindStringSubmatch(pageRR.Body.String())
+	if len(m) != 2 {
+		t.Fatal("missing csrf token")
+	}
+	csrf := map[string]string{"X-CSRF-Token": m[1]}
+
+	// 1. Missing IDs on GET /client/edit, /index/edit, /index/edithost must NOT panic
+	for _, missingURL := range []string{"/client/edit?id=99999", "/index/edit?id=99999", "/index/edithost?id=99999"} {
+		rr := doReq(http.MethodGet, missingURL, nil, cookies, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected clean error page on %s, got %d", missingURL, rr.Code)
+		}
+	}
+
+	// 2. Whitespace-only web_username must be rejected
+	rrWS := doReq(http.MethodPost, "/client/add", url.Values{
+		"web_username": {"   "},
+		"remark":       {"ws-user"},
+	}, cookies, csrf)
+	if !strings.Contains(rrWS.Body.String(), `"status": 0`) && !strings.Contains(rrWS.Body.String(), `"status":0`) {
+		t.Fatalf("expected whitespace-only web_username to be rejected, got: %s", rrWS.Body.String())
+	}
+
+	// 3. Reassigning a tunnel via /index/edit must enforce target client's MaxTunnelNum
+	db := file.GetDb()
+	srcCli := &file.Client{Id: 101, VerifyKey: "vk-edit-src-101", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	dstCli := &file.Client{Id: 102, VerifyKey: "vk-edit-dst-102", Status: true, MaxTunnelNum: 1, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewClient(srcCli)
+	_ = db.NewClient(dstCli)
+	defer func() {
+		_ = db.DelClient(101)
+		_ = db.DelClient(102)
+	}()
+	_ = db.NewTask(&file.Tunnel{Id: 201, Mode: "secret", Password: "sec-dst-existing", Client: dstCli, Target: &file.Target{TargetStr: "127.0.0.1:22"}})
+	_ = db.NewTask(&file.Tunnel{Id: 202, Mode: "secret", Password: "sec-src-moving", Client: srcCli, Target: &file.Target{TargetStr: "127.0.0.1:22"}})
+
+	rrQuota := doReq(http.MethodPost, "/index/edit", url.Values{
+		"id":        {"202"},
+		"type":      {"secret"},
+		"client_id": {"102"},
+		"password":  {"sec-src-moving"},
+		"target":    {"127.0.0.1:22"},
+	}, cookies, csrf)
+	if !strings.Contains(rrQuota.Body.String(), "exceeds the limit") {
+		t.Fatalf("expected MaxTunnelNum enforcement when reassigning tunnel to full client, got: %s", rrQuota.Body.String())
+	}
+
+	// 4. /index/addhost normalizes location ("api/" -> "/api") and detects duplicate ("api")
+	rrHost1 := doReq(http.MethodPost, "/index/addhost", url.Values{
+		"client_id": {"101"},
+		"host":      {"norm-ui.example.com"},
+		"location":  {"api/"},
+		"target":    {"127.0.0.1:8080"},
+	}, cookies, csrf)
+	if !strings.Contains(rrHost1.Body.String(), `"status": 1`) && !strings.Contains(rrHost1.Body.String(), `"status":1`) {
+		t.Fatalf("addhost failed: %s", rrHost1.Body.String())
+	}
+	rrHostDup := doReq(http.MethodPost, "/index/addhost", url.Values{
+		"client_id": {"101"},
+		"host":      {"norm-ui.example.com"},
+		"location":  {"api"},
+		"target":    {"127.0.0.1:8080"},
+	}, cookies, csrf)
+	if !strings.Contains(rrHostDup.Body.String(), `"status": 0`) && !strings.Contains(rrHostDup.Body.String(), `"status":0`) {
+		t.Fatalf("expected normalized location conflict on second addhost, got: %s", rrHostDup.Body.String())
+	}
+}

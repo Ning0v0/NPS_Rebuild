@@ -284,17 +284,18 @@ func dealTunnel(s string, baseDir ...string) (*file.Tunnel, error) {
 					acctPath = candidate
 				}
 			}
-			if common.FileExists(acctPath) {
-				b, err := common.ReadAllFromFile(acctPath)
-				if err != nil {
-					return nil, fmt.Errorf("read multi_account file %s: %w", acctPath, err)
-				}
-				content, err := common.ParseStr(string(b))
-				if err != nil {
-					return nil, fmt.Errorf("parse multi_account file %s: %w", acctPath, err)
-				}
-				t.MultiAccount.AccountMap = dealMultiUser(content)
+			if !common.FileExists(acctPath) {
+				return nil, fmt.Errorf("multi_account file %s not found", acctPath)
 			}
+			b, err := common.ReadAllFromFile(acctPath)
+			if err != nil {
+				return nil, fmt.Errorf("read multi_account file %s: %w", acctPath, err)
+			}
+			content, err := common.ParseStr(string(b))
+			if err != nil {
+				return nil, fmt.Errorf("parse multi_account file %s: %w", acctPath, err)
+			}
+			t.MultiAccount.AccountMap = dealMultiUser(content)
 		}
 	}
 	return t, nil

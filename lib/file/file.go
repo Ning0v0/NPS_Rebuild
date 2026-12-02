@@ -85,9 +85,7 @@ func (s *JsonDb) LoadClientFromJsonFile() {
 		} else if post.Flow.FlowLimit < 0 {
 			post.Flow.FlowLimit = 0
 		}
-		if post.RateLimit < 0 {
-			post.RateLimit = 0
-		}
+		post.RateLimit = ClampRateLimit(post.RateLimit)
 		if post.MaxConn < 0 {
 			post.MaxConn = 0
 		}
@@ -95,7 +93,7 @@ func (s *JsonDb) LoadClientFromJsonFile() {
 			post.MaxTunnelNum = 0
 		}
 		if post.RateLimit > 0 {
-			post.Rate = rate.NewRate(int64(post.RateLimit * 1024))
+			post.Rate = rate.NewRate(int64(post.RateLimit) * 1024)
 		} else {
 			post.Rate = rate.NewRate(int64(2 << 23))
 		}

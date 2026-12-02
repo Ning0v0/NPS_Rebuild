@@ -32,6 +32,10 @@ var (
 
 type p2pBridge struct{}
 
+func isConfigCompress(cfg *config.CommonConfig) bool {
+	return cfg != nil && cfg.Client != nil && cfg.Client.Cnf != nil && cfg.Client.Cnf.Compress
+}
+
 func (b *p2pBridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (target net.Conn, err error) {
 	var mux *nps_mux.Mux
 	for i := 0; i < 40; i++ {
@@ -44,6 +48,17 @@ func (b *p2pBridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) 
 		time.Sleep(50 * time.Millisecond)
 	}
 	if mux == nil || mux.IsClosed() {
+		lock.Lock()
+		var oldUDP net.Conn
+		if muxSession == mux {
+			oldUDP = udpConn
+			udpConn = nil
+			udpConnStatus = false
+		}
+		lock.Unlock()
+		if oldUDP != nil {
+			_ = oldUDP.Close()
+		}
 		err = errors.New("p2pBridge: muxSession unavailable")
 		logs.Error(err)
 		return nil, err
@@ -114,7 +129,11 @@ func startLocalFileServer(config *config.CommonConfig, t *file.Tunnel, vkey stri
 	lock.Lock()
 	fileServer = append(fileServer, srv)
 	lock.Unlock()
-	listener := nps_mux.NewMux(remoteConn.Conn, common.CONN_TCP, config.DisconnectTime)
+	tp := config.Tp
+	if tp == "" {
+		tp = common.CONN_TCP
+	}
+	listener := nps_mux.NewMux(remoteConn.Conn, tp, config.DisconnectTime)
 	defer listener.Close()
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		logs.Error(err)
@@ -128,15 +147,23 @@ func StartLocalServer(l *config.LocalServer, config *config.CommonConfig) error 
 		lock.RUnlock()
 		go handleUdpMonitor(config, l, stopCh)
 	}
+	listenIP := l.Ip
+	if listenIP == "" {
+		listenIP = "0.0.0.0"
+	}
+	ip := net.ParseIP(listenIP)
+	if ip == nil {
+		return errors.New("invalid local_ip: " + listenIP)
+	}
 	task := &file.Tunnel{
 		Port:     l.Port,
-		ServerIp: "0.0.0.0",
+		ServerIp: listenIP,
 		Status:   true,
 		Client: &file.Client{
 			Cnf: &file.Config{
 				U:        "",
 				P:        "",
-				Compress: config.Client.Cnf.Compress,
+				Compress: isConfigCompress(config),
 			},
 			Status:    true,
 			RateLimit: 0,
@@ -161,7 +188,7 @@ func StartLocalServer(l *config.LocalServer, config *config.CommonConfig) error 
 		lock.Unlock()
 		return svr.Start()
 	case "p2p", "secret":
-		listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: l.Port})
+		listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: ip, Port: l.Port})
 		if err != nil {
 			logs.Error("local listener startup failed port %d, error %s", l.Port, err.Error())
 			return err
@@ -199,8 +226,16 @@ func handleUdpMonitor(config *config.CommonConfig, l *config.LocalServer, stopCh
 				lock.Unlock()
 				tmpConn, err := common.GetLocalUdpAddr()
 				if err != nil {
-					logs.Error(err)
-					return
+					if config != nil && config.Server != "" {
+						tmpConn, err = net.Dial("udp", config.Server)
+						if err == nil {
+							_ = tmpConn.Close()
+						}
+					}
+					if err != nil {
+						logs.Error(err)
+						continue
+					}
 				}
 				for i := 0; i < 10; i++ {
 					select {
@@ -250,8 +285,9 @@ func handleP2PVisitor(localTcpConn net.Conn, config *config.CommonConfig, l *con
 		handleSecret(localTcpConn, config, l)
 		return
 	}
+	compress := isConfigCompress(config)
 	logs.Trace("start trying to connect with the server")
-	link := conn.NewLink(common.CONN_TCP, l.Target, false, config.Client.Cnf.Compress, localTcpConn.LocalAddr().String(), false)
+	link := conn.NewLink(common.CONN_TCP, l.Target, false, compress, localTcpConn.LocalAddr().String(), false)
 	if target, err := p2pNetBridge.SendLinkInfo(0, link, nil); err != nil {
 		logs.Error(err)
 		lock.Lock()
@@ -260,7 +296,7 @@ func handleP2PVisitor(localTcpConn net.Conn, config *config.CommonConfig, l *con
 		_ = localTcpConn.Close()
 		return
 	} else {
-		conn.CopyWaitGroup(target, localTcpConn, false, config.Client.Cnf.Compress, nil, nil, false, nil)
+		conn.CopyWaitGroup(target, localTcpConn, false, compress, nil, nil, false, nil)
 	}
 }
 

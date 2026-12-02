@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"strings"
 	"sync/atomic"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -83,6 +84,26 @@ func (s *ClientController) List() {
 	s.ajaxTable(list, cnt, cnt, cmd)
 }
 
+func validateWebUsername(raw string, clientID int) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if raw != "" && trimmed == "" {
+		return "", "web login username cannot be whitespace only"
+	}
+	if trimmed == "" {
+		return "", ""
+	}
+	if len(trimmed) > 64 {
+		return "", "username length must not exceed 64 characters"
+	}
+	if trimmed == "user" || trimmed == beego.AppConfig.DefaultString("web_username", "") {
+		return "", "web login username is reserved, please reset"
+	}
+	if !file.GetDb().VerifyUserName(trimmed, clientID) {
+		return "", "web login username duplicate, please reset"
+	}
+	return trimmed, ""
+}
+
 func (s *ClientController) Add() {
 	if s.Ctx.Request.Method == "GET" {
 		s.Data["menu"] = "client"
@@ -90,13 +111,9 @@ func (s *ClientController) Add() {
 		s.display()
 		return
 	}
-	webUserName := s.GetString("web_username")
-	if webUserName != "" && (webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "")) {
-		s.ajaxErr("web login username is reserved, please reset")
-		return
-	}
-	if len(webUserName) > 64 {
-		s.ajaxErr("username length must not exceed 64 characters")
+	webUserName, errMsg := validateWebUsername(s.GetString("web_username"), 0)
+	if errMsg != "" {
+		s.ajaxErr(errMsg)
 		return
 	}
 	webPass := s.GetString("web_password")
@@ -124,7 +141,7 @@ func (s *ClientController) Add() {
 			Crypt:    s.getBoolNoErr("crypt"),
 		},
 		ConfigConnAllow: s.getBoolNoErr("config_conn_allow"),
-		RateLimit:       nonNegative(s.getIntNoErr("rate_limit")),
+		RateLimit:       file.ClampRateLimit(s.getIntNoErr("rate_limit")),
 		MaxConn:         nonNegative(s.getIntNoErr("max_conn")),
 		WebUserName:     webUserName,
 		WebPassword:     webPass,
@@ -175,6 +192,7 @@ func (s *ClientController) Edit() {
 		s.Data["menu"] = "client"
 		if c, err := file.GetDb().GetClient(id); err != nil {
 			s.error()
+			return
 		} else {
 			s.Data["c"] = sanitizeClient(c)
 		}
@@ -187,12 +205,10 @@ func (s *ClientController) Edit() {
 		s.ajaxErr("client ID not found")
 		return
 	}
-	webUserName := s.GetString("web_username")
-	if webUserName != "" {
-		if len(webUserName) > 64 || webUserName == "user" || webUserName == beego.AppConfig.DefaultString("web_username", "") || !file.GetDb().VerifyUserName(webUserName, c.Id) {
-			s.ajaxErr("web login username duplicate, please reset")
-			return
-		}
+	webUserName, errMsg := validateWebUsername(s.GetString("web_username"), c.Id)
+	if errMsg != "" {
+		s.ajaxErr(errMsg)
+		return
 	}
 	newPass := s.GetString("web_password")
 	if len(newPass) > 72 {
@@ -228,7 +244,7 @@ func (s *ClientController) Edit() {
 			c.Flow = &file.Flow{}
 		}
 		c.Flow.FlowLimit = int64(nonNegative(s.getIntNoErr("flow_limit")))
-		c.RateLimit = nonNegative(s.getIntNoErr("rate_limit"))
+		c.RateLimit = file.ClampRateLimit(s.getIntNoErr("rate_limit"))
 		c.MaxConn = nonNegative(s.getIntNoErr("max_conn"))
 		c.MaxTunnelNum = nonNegative(s.getIntNoErr("max_tunnel"))
 		c.ConfigConnAllow = s.getBoolNoErr("config_conn_allow")
@@ -250,7 +266,7 @@ func (s *ClientController) Edit() {
 	oldRate := c.Rate
 	var newRate *rate.Rate
 	if c.RateLimit > 0 {
-		newRate = rate.NewRate(int64(c.RateLimit * 1024))
+		newRate = rate.NewRate(int64(c.RateLimit) * 1024)
 	} else {
 		newRate = rate.NewRate(int64(2 << 23))
 	}

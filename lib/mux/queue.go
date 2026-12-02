@@ -156,6 +156,23 @@ func (Self *connQueue) TryPop() *conn {
 	return c
 }
 
+func (Self *connQueue) Len() int {
+	Self.mu.Lock()
+	defer Self.mu.Unlock()
+	return len(Self.items)
+}
+
+func (Self *connQueue) Contains(id int32) bool {
+	Self.mu.Lock()
+	defer Self.mu.Unlock()
+	for _, c := range Self.items {
+		if c != nil && c.connId == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (Self *connQueue) Stop() {
 	Self.mu.Lock()
 	Self.stop = true

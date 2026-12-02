@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 )
 
 type NetPackager interface {
@@ -112,7 +113,8 @@ func (addr *Addr) Encode(b []byte) (int, error) {
 		if len(b) < pos+net.IPv6len+2 {
 			return 0, errors.New("encode error: buffer too small for ipv6")
 		}
-		ip16 := net.ParseIP(addr.Host).To16()
+		hostNoZone, _, _ := strings.Cut(addr.Host, "%")
+		ip16 := net.ParseIP(hostNoZone).To16()
 		if ip16 == nil {
 			ip16 = net.IPv6zero.To16()
 		}
@@ -154,8 +156,8 @@ type UDPDatagram struct {
 }
 
 func ReadUDPDatagram(r io.Reader) (*UDPDatagram, error) {
-	b := BufPoolUdp.Get().([]byte)
-	defer BufPoolUdp.Put(b)
+	b := BufPoolMax.Get().([]byte)
+	defer PutBufPoolMax(b)
 
 	n, err := io.ReadFull(r, b[:5])
 	if err != nil {
@@ -252,6 +254,7 @@ func ToSocksAddr(addr net.Addr) *Addr {
 	var atyp uint8 = ipV4
 	if addr != nil {
 		h, p, _ := net.SplitHostPort(addr.String())
+		h, _, _ = strings.Cut(h, "%")
 		host = h
 		port, _ = strconv.Atoi(p)
 		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -41,6 +42,9 @@ func NewUdpModeServer(bridge NetBridge, task *file.Tunnel) *UdpModeServer {
 
 // Start listens for incoming UDP datagrams and tunnels each source address through NPS.
 func (s *UdpModeServer) Start() error {
+	if s.task == nil || s.task.Client == nil || s.task.Target == nil {
+		return errors.New("udp task target or client not configured")
+	}
 	if s.task.ServerIp == "" {
 		s.task.ServerIp = "0.0.0.0"
 	}
@@ -84,8 +88,17 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 			ex.writeMu.Lock()
 			_, _ = ex.target.Write(data)
 			ex.writeMu.Unlock()
-			s.task.Flow.Add(int64(len(data)), 0)
+			if s.task != nil && s.task.Flow != nil {
+				s.task.Flow.Add(int64(len(data)), 0)
+			}
 		}
+		return
+	}
+
+	if s.task == nil || s.task.Client == nil || s.task.Target == nil {
+		sess.err = errors.New("udp task target or client not configured")
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
 		return
 	}
 
@@ -107,7 +120,24 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 	}
 	defer s.task.Client.AddConn()
 
-	link := conn.NewLink(common.CONN_UDP, s.task.Target.TargetStr, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, addrKey, s.task.Target.LocalProxy)
+	targetAddr, err := s.task.Target.GetRandomTarget()
+	if err != nil {
+		sess.err = err
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		logs.Warn("client id %d, task id %d, get target error %s", s.task.Client.Id, s.task.Id, err.Error())
+		return
+	}
+	var isCrypt, isCompress bool
+	s.task.Client.RLock()
+	if s.task.Client.Cnf != nil {
+		isCrypt = s.task.Client.Cnf.Crypt
+		isCompress = s.task.Client.Cnf.Compress
+	}
+	clientRate := s.task.Client.Rate
+	s.task.Client.RUnlock()
+
+	link := conn.NewLink(common.CONN_UDP, targetAddr, isCrypt, isCompress, addrKey, s.task.Target.LocalProxy)
 	clientConn, err := s.bridge.SendLinkInfo(s.task.Client.Id, link, s.task)
 	if err != nil {
 		sess.err = err
@@ -115,7 +145,7 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		s.addrMap.Delete(addrKey)
 		return
 	}
-	target := conn.GetConn(clientConn, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, s.task.Client.Rate, true)
+	target := conn.GetConn(clientConn, isCrypt, isCompress, clientRate, true)
 	sess.target = target
 	close(sess.ready)
 	defer func() {
@@ -126,7 +156,9 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 	sess.writeMu.Lock()
 	_, _ = target.Write(data)
 	sess.writeMu.Unlock()
-	s.task.Flow.Add(int64(len(data)), 0)
+	if s.task.Flow != nil {
+		s.task.Flow.Add(int64(len(data)), 0)
+	}
 
 	buf := common.BufPoolUdp.Get().([]byte)
 	defer common.BufPoolUdp.Put(buf)
@@ -143,7 +175,9 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		if l != nil {
 			_, _ = l.WriteTo(buf[:n], addr)
 		}
-		s.task.Flow.Add(0, int64(n))
+		if s.task.Flow != nil {
+			s.task.Flow.Add(0, int64(n))
+		}
 	}
 }
 

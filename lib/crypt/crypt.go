@@ -1,7 +1,6 @@
 package crypt
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -48,11 +47,15 @@ func AesDecrypt(crypted, key []byte) ([]byte, error) {
 	return origData, err
 }
 
-// PKCS5Padding pads plaintext to a multiple of blockSize.
+// PKCS5Padding pads plaintext to a multiple of blockSize without mutating caller's spare slice capacity.
 func PKCS5Padding(ciphertext []byte, blockSize int) []byte {
 	padding := blockSize - len(ciphertext)%blockSize
-	padtext := bytes.Repeat([]byte{byte(padding)}, padding)
-	return append(ciphertext, padtext...)
+	out := make([]byte, len(ciphertext)+padding)
+	copy(out, ciphertext)
+	for i := len(ciphertext); i < len(out); i++ {
+		out[i] = byte(padding)
+	}
+	return out
 }
 
 // PKCS5UnPadding safely validates and removes PKCS5/PKCS7 padding.

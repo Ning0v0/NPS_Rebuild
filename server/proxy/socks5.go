@@ -195,6 +195,7 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 
 	replyAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(s.task.ServerIp, "0"))
 	if err != nil {
+		s.sendReply(c, serverFailure)
 		logs.Error("build local reply addr error", err)
 		return
 	}
@@ -236,8 +237,8 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 
 	// UDP client -> tunnel target (length-framed)
 	go func() {
-		b := common.BufPoolUdp.Get().([]byte)
-		defer common.BufPoolUdp.Put(b)
+		b := common.BufPoolMax.Get().([]byte)
+		defer common.PutBufPoolMax(b)
 		defer c.Close()
 
 		for {
@@ -272,8 +273,8 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 	// tunnel target -> UDP client (length-framed)
 	go func() {
 		var l int32
-		b := common.BufPoolUdp.Get().([]byte)
-		defer common.BufPoolUdp.Put(b)
+		b := common.BufPoolMax.Get().([]byte)
+		defer common.PutBufPoolMax(b)
 		defer c.Close()
 		for {
 			if err := binary.Read(target, binary.LittleEndian, &l); err != nil {

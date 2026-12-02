@@ -2,6 +2,7 @@ package common
 
 import (
 	"sync"
+	"unicode/utf8"
 
 	"github.com/beego/beego/v2/core/logs"
 )
@@ -40,7 +41,11 @@ func (lg *StoreMsg) WriteMsg(lm *logs.LogMsg) error {
 	defer logMsgsMu.Unlock()
 	logMsgs += m
 	if len(logMsgs) > MaxMsgLen {
-		logMsgs = logMsgs[len(logMsgs)-MaxMsgLen:]
+		start := len(logMsgs) - MaxMsgLen
+		for start < len(logMsgs) && !utf8.RuneStart(logMsgs[start]) {
+			start++
+		}
+		logMsgs = logMsgs[start:]
 	}
 	return nil
 }

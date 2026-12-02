@@ -251,7 +251,12 @@ func (s *Mux) readSession() {
 			s.bw.SetCopySize(l)
 			switch pack.flag {
 			case muxNewConn:
-				if s.connMap.Size() >= maxMuxStreams {
+				if s.connMap.Size()+s.newConnQueue.Len() >= maxMuxStreams {
+					s.sendInfo(muxNewConnFail, pack.id, nil)
+					muxPack.Put(pack)
+					continue
+				}
+				if _, exists := s.connMap.Get(pack.id); exists || s.newConnQueue.Contains(pack.id) {
 					s.sendInfo(muxNewConnFail, pack.id, nil)
 					muxPack.Put(pack)
 					continue
@@ -282,10 +287,17 @@ func (s *Mux) readSession() {
 			if connection, ok := s.connMap.Get(pack.id); ok && !connection.isClosed() {
 				switch pack.flag {
 				case muxNewMsg, muxNewMsgPart:
-					if err := s.newMsg(connection, pack); err != nil {
-						_ = connection.Close()
+					if pack.length == 0 {
+						pack.releaseBuffers()
+						muxPack.Put(pack)
+						continue
 					}
-					pack.content = nil
+					if err := s.newMsg(connection, pack); err != nil {
+						pack.releaseBuffers()
+						_ = connection.Close()
+					} else {
+						pack.content = nil
+					}
 					muxPack.Put(pack)
 					continue
 				case muxNewConnOk:
@@ -364,9 +376,11 @@ func (s *Mux) release() {
 		muxPack.Put(pack)
 	}
 	for {
-		if s.newConnQueue.TryPop() == nil {
+		c := s.newConnQueue.TryPop()
+		if c == nil {
 			break
 		}
+		_ = c.Close()
 	}
 	s.writeQueue.Stop()
 	s.newConnQueue.Stop()
@@ -416,9 +430,14 @@ func (Self *bandwidth) SetCopySize(n uint16) {
 	Self.bufLength += uint32(n)
 }
 
+const defaultSockBufSize = 5 * 1024 * 1024
+
 func (Self *bandwidth) calcBandWidth() {
 	t := Self.readStart.Sub(Self.lastReadStart)
 	bufferSize := getSockBufSize(Self.conn)
+	if bufferSize <= 0 {
+		bufferSize = defaultSockBufSize
+	}
 	if Self.bufLength >= uint32(bufferSize) && t > 0 {
 		atomic.StoreUint64(&Self.readBandwidth, math.Float64bits(float64(Self.bufLength)/t.Seconds()))
 	} else {

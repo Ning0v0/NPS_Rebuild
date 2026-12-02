@@ -210,6 +210,7 @@ func (s *IndexController) Edit() {
 	if s.Ctx.Request.Method == "GET" {
 		if t, err := file.GetDb().GetTask(id); err != nil {
 			s.error()
+			return
 		} else {
 			if !s.isAdmin() {
 				if cid, ok := s.currentClientIDVal(); !ok || t.Client == nil || t.Client.Id != cid {
@@ -217,6 +218,11 @@ func (s *IndexController) Edit() {
 					return
 				}
 			}
+			t.Lock()
+			if t.Target == nil {
+				t.Target = &file.Target{}
+			}
+			t.Unlock()
 			s.Data["t"] = t
 		}
 		s.setInfo("edit tunnel")
@@ -245,6 +251,13 @@ func (s *IndexController) Edit() {
 	client, err := file.GetDb().GetClient(clientId)
 	if err != nil {
 		s.ajaxErr("modified error,the client is not exist")
+		return
+	}
+	t.RLock()
+	oldClient := t.Client
+	t.RUnlock()
+	if (oldClient == nil || oldClient.Id != client.Id) && client.MaxTunnelNum != 0 && client.GetTunnelNum() >= client.MaxTunnelNum {
+		s.ajaxErr("The number of tunnels exceeds the limit")
 		return
 	}
 	newPort := s.getIntNoErr("port")
@@ -426,7 +439,7 @@ func (s *IndexController) AddHost() {
 		HeaderChange: s.GetString("header"),
 		HostChange:   s.GetString("hostchange"),
 		Remark:       s.GetString("remark"),
-		Location:     s.GetString("location"),
+		Location:     file.NormalizeLocation(s.GetString("location")),
 		Flow:         &file.Flow{},
 		Scheme:       scheme,
 		KeyFilePath:  keyFilePath,
@@ -450,6 +463,7 @@ func (s *IndexController) EditHost() {
 		s.Data["menu"] = "host"
 		if h, err := file.GetDb().GetHostById(id); err != nil {
 			s.error()
+			return
 		} else {
 			if !s.isAdmin() {
 				if cid, ok := s.currentClientIDVal(); !ok || h.Client == nil || h.Client.Id != cid {
@@ -457,6 +471,11 @@ func (s *IndexController) EditHost() {
 					return
 				}
 			}
+			h.Lock()
+			if h.Target == nil {
+				h.Target = &file.Target{}
+			}
+			h.Unlock()
 			s.Data["h"] = h
 		}
 		s.setInfo("edit")
@@ -478,10 +497,7 @@ func (s *IndexController) EditHost() {
 		clientId = cid
 	}
 	newHost := strings.TrimSpace(s.GetString("host"))
-	newLocation := s.GetString("location")
-	if newLocation == "" {
-		newLocation = "/"
-	}
+	newLocation := file.NormalizeLocation(s.GetString("location"))
 	newScheme := strings.TrimSpace(s.GetString("scheme"))
 	if newScheme == "" {
 		newScheme = "all"

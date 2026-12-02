@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"flag"
+	"fmt"
 	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/config"
@@ -8,9 +11,6 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/install"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
-	"encoding/json"
-	"flag"
-	"fmt"
 	"github.com/beego/beego/v2/core/logs"
 	"github.com/ccding/go-stun/stun"
 	"github.com/kardianos/service"
@@ -61,7 +61,7 @@ func main() {
 		*logPath = common.GetNpcLogPath()
 	}
 	levelInt, _ := strconv.Atoi(*logLevel)
-	if *debug {
+	if *debug && *logType != "file" {
 		cfgBytes, _ := json.Marshal(map[string]interface{}{
 			"level": levelInt,
 			"color": true,
@@ -121,10 +121,12 @@ func main() {
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
 		case "status":
-			if len(os.Args) > 2 {
-				path := strings.Replace(os.Args[2], "-config=", "", -1)
-				client.GetTaskStatus(path)
+			_ = flag.CommandLine.Parse(os.Args[2:])
+			cfgPath := *configPath
+			if cfgPath == "" {
+				cfgPath = common.GetConfigPath()
 			}
+			client.GetTaskStatus(cfgPath)
 		case "register":
 			flag.CommandLine.Parse(os.Args[2:])
 			client.RegisterLocalIp(*serverAddr, *verifyKey, *connType, *proxyUrl, *registerTime)
@@ -189,7 +191,8 @@ func main() {
 }
 
 type npc struct {
-	exit chan struct{}
+	exit     chan struct{}
+	exitOnce sync.Once
 }
 
 func (p *npc) Start(s service.Service) error {
@@ -197,7 +200,9 @@ func (p *npc) Start(s service.Service) error {
 	return nil
 }
 func (p *npc) Stop(s service.Service) error {
-	close(p.exit)
+	p.exitOnce.Do(func() {
+		close(p.exit)
+	})
 	stopActiveClient()
 	client.CloseLocalServer()
 	if service.Interactive() {
@@ -252,12 +257,21 @@ func run() {
 		}
 		logs.Info("strict server TLS certificate verification enabled using CA %s", *tlsCAFile)
 	}
+	env := common.GetEnvMap()
+	if *serverAddr == "" {
+		*serverAddr, _ = env["NPC_SERVER_ADDR"]
+	}
+	if *verifyKey == "" {
+		*verifyKey, _ = env["NPC_SERVER_VKEY"]
+	}
 	//p2p or secret command
 	if *password != "" {
 		commonConfig := new(config.CommonConfig)
 		commonConfig.Server = *serverAddr
 		commonConfig.VKey = *verifyKey
 		commonConfig.Tp = *connType
+		commonConfig.ProxyUrl = *proxyUrl
+		commonConfig.DisconnectTime = *disconnectTime
 		localServer := new(config.LocalServer)
 		localServer.Type = *localType
 		localServer.Password = *password
@@ -267,13 +281,6 @@ func run() {
 		commonConfig.Client.Cnf = new(file.Config)
 		go client.StartLocalServer(localServer, commonConfig)
 		return
-	}
-	env := common.GetEnvMap()
-	if *serverAddr == "" {
-		*serverAddr, _ = env["NPC_SERVER_ADDR"]
-	}
-	if *verifyKey == "" {
-		*verifyKey, _ = env["NPC_SERVER_VKEY"]
 	}
 	logs.Info("the version of client is %s, the core version of client is %s", version.VERSION, version.GetVersion())
 	if *verifyKey != "" && *serverAddr != "" && *configPath == "" {

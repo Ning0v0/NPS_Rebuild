@@ -1,7 +1,9 @@
 package rate
 
 import (
+	"math"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,4 +58,24 @@ func TestRateGetLargerThanBucketDoesNotDeadlock(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Rate.Get deadlocked when request size exceeded bucketSize")
 	}
+}
+
+func TestRateNowRateIdleAndHugeAddSize(t *testing.T) {
+	// Idle limiter must start with NowRate == 0 instead of reporting addSize.
+	r := NewRate(4096)
+	r.Start()
+	defer r.Stop()
+	if got := atomic.LoadInt64(&r.NowRate); got != 0 {
+		t.Fatalf("expected initial NowRate == 0, got %d", got)
+	}
+
+	// Huge addSize must clamp without integer overflow.
+	huge := NewRate(math.MaxInt64)
+	if huge.bucketSize <= 0 || huge.bucketSize > math.MaxInt64 {
+		t.Fatalf("expected clamped positive bucketSize, got %d", huge.bucketSize)
+	}
+	huge.Start()
+	huge.Get(128)
+	huge.ReturnBucket(128)
+	huge.Stop()
 }

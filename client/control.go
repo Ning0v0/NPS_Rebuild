@@ -46,7 +46,9 @@ func GetTaskStatus(path string) {
 		log.Fatalln(err)
 	}
 	var isPub bool
-	binary.Read(c, binary.LittleEndian, &isPub)
+	if err := binary.Read(c, binary.LittleEndian, &isPub); err != nil {
+		log.Fatalln(err)
+	}
 	if l, err := c.GetLen(); err != nil {
 		log.Fatalln(err)
 	} else if b, err := c.GetShortContent(l); err != nil {
@@ -62,8 +64,8 @@ func GetTaskStatus(path string) {
 		}
 		for _, v := range cnf.Tasks {
 			ports := common.GetPorts(v.Ports)
-			if v.Mode == "secret" {
-				ports = append(ports, 0)
+			if v.Mode == "secret" || v.Mode == "p2p" {
+				ports = []int{0}
 			}
 			for _, vv := range ports {
 				var remark string
@@ -270,7 +272,7 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 	return c, nil
 }
 
-//http proxy connection
+// http proxy connection
 func NewHttpProxyConn(u *url.URL, remoteAddr string) (net.Conn, error) {
 	req, err := http.NewRequest("CONNECT", "http://"+remoteAddr, nil)
 	if err != nil {
@@ -303,7 +305,7 @@ func NewHttpProxyConn(u *url.URL, remoteAddr string) (net.Conn, error) {
 	return proxyConn, nil
 }
 
-//get a basic auth string
+// get a basic auth string
 func basicAuth(username, password string) string {
 	auth := username + ":" + password
 	return base64.StdEncoding.EncodeToString([]byte(auth))
@@ -346,6 +348,11 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 		return
 	}
 	var remoteAddr1, remoteAddr2, remoteAddr3 string
+	rAddr2, _ := getNextAddr(rAddr, 1)
+	rAddr3, _ := getNextAddr(rAddr, 2)
+	udpAddr1, err1 := net.ResolveUDPAddr("udp", rAddr)
+	udpAddr2, err2 := net.ResolveUDPAddr("udp", rAddr2)
+	udpAddr3, err3 := net.ResolveUDPAddr("udp", rAddr3)
 	_ = localConn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	for {
 		buf := make([]byte, 1024)
@@ -354,14 +361,12 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 			err = er
 			return
 		} else {
-			rAddr2, _ := getNextAddr(rAddr, 1)
-			rAddr3, _ := getNextAddr(rAddr, 2)
-			switch addr.String() {
-			case rAddr:
+			switch {
+			case err1 == nil && udpAddrEqual(addr, udpAddr1) || addr.String() == rAddr:
 				remoteAddr1 = string(buf[:n])
-			case rAddr2:
+			case err2 == nil && udpAddrEqual(addr, udpAddr2) || addr.String() == rAddr2:
 				remoteAddr2 = string(buf[:n])
-			case rAddr3:
+			case err3 == nil && udpAddrEqual(addr, udpAddr3) || addr.String() == rAddr3:
 				remoteAddr3 = string(buf[:n])
 			}
 		}
@@ -375,6 +380,10 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 	}
 	c, err = newUdpConnByAddr(localAddr)
 	return
+}
+
+func udpAddrEqual(a, b *net.UDPAddr) bool {
+	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
 }
 
 func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr3 string) (string, error) {

@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/lib/config"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 )
 
@@ -131,4 +133,93 @@ func TestNewConnVersionMismatchReturnsError(t *testing.T) {
 	if err == nil || nc != nil {
 		t.Fatalf("expected non-nil error and nil conn on version mismatch, got conn=%v err=%v", nc, err)
 	}
+}
+
+func TestHealthSchedulerSubsecondTimestampUdpAddrEqualAndLocalIP(t *testing.T) {
+	// 1. heathCheck with fractional-second wall time must fire checks and keep running until replaced
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	if time.Now().Nanosecond() < 150_000_000 {
+		time.Sleep(150 * time.Millisecond)
+	}
+	h := &file.Health{
+		HealthCheckType:     "http",
+		HealthCheckTarget:   strings.TrimPrefix(srv.URL, "http://"),
+		HttpHealthUrl:       "/",
+		HealthCheckTimeout:  1,
+		HealthCheckInterval: 1,
+		HealthMaxFail:       2,
+	}
+	heathCheck([]*file.Health{h}, nil)
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for hits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if hits.Load() == 0 {
+		heathCheck(nil, nil)
+		t.Fatal("expected health scheduler to execute check without prematurely exiting on Unix() truncation")
+	}
+	healthMu.Lock()
+	running := isStart
+	healthMu.Unlock()
+	if !running {
+		t.Fatal("expected health scheduler to remain active")
+	}
+	heathCheck(nil, nil)
+	healthMu.Lock()
+	runningAfterStop := isStart
+	healthMu.Unlock()
+	if runningAfterStop {
+		t.Fatal("expected empty heathCheck replacement to stop active scheduler")
+	}
+
+	// 2. udpAddrEqual matches IPv4 and IPv4-mapped IPv6 addresses
+	v4 := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 6000}
+	v4Mapped := &net.UDPAddr{IP: net.ParseIP("::ffff:127.0.0.1"), Port: 6000}
+	diffPort := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 6001}
+	if !udpAddrEqual(v4, v4Mapped) || udpAddrEqual(v4, diffPort) {
+		t.Fatal("udpAddrEqual failed IP/port matching check")
+	}
+
+	// 3. StartLocalServer honors custom local_ip and handles nil Client/Cnf
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("alloc ephemeral port: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	go func() {
+		_ = StartLocalServer(&config.LocalServer{
+			Type:     "secret",
+			Ip:       "127.0.0.1",
+			Port:     port,
+			Password: "local-ip-secret-pw",
+		}, &config.CommonConfig{})
+	}()
+	defer CloseLocalServer()
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		lock.RLock()
+		n := len(LocalServer)
+		var bound string
+		if n > 0 {
+			bound = LocalServer[0].Addr().String()
+		}
+		lock.RUnlock()
+		if n > 0 {
+			if !strings.HasPrefix(bound, "127.0.0.1:") {
+				t.Fatalf("expected StartLocalServer to bind to 127.0.0.1, got %s", bound)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for StartLocalServer to bind listener")
 }

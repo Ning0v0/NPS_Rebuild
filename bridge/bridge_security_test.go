@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/binary"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -485,4 +486,110 @@ func TestBridgeRejectsPubClientDataChannelsAndUnknownFlagsCloseConn(t *testing.T
 	if !b.isBridgeIPBlocked("pipe:0") {
 		t.Fatal("expected repeated invalid WORK_SECRET attempts to throttle source IP")
 	}
+}
+
+func TestBridgeReconnectSignalRaceP2PThrottleAndSecretConfigPorts(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+	c1 := &file.Client{Id: 10, VerifyKey: "vkey-reconn-10", Status: true, ConfigConnAllow: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	if err := file.GetDb().NewClient(c1); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = file.GetDb().DelClient(c1.Id) }()
+
+	// 1. Old GetHealthFromClient exiting during WORK_MAIN reconnect must NOT delete new client entry
+	s1, p1 := net.Pipe()
+	go func() {
+		_, _ = io.Copy(io.Discard, p1)
+		_ = p1.Close()
+	}()
+	b.typeDeal(common.WORK_MAIN, conn.NewConn(s1), c1.Id, "0.27.17")
+
+	s2, p2 := net.Pipe()
+	go func() {
+		_, _ = io.Copy(io.Discard, p2)
+	}()
+	b.typeDeal(common.WORK_MAIN, conn.NewConn(s2), c1.Id, "0.27.17")
+	time.Sleep(80 * time.Millisecond)
+
+	v, ok := b.Client.Load(c1.Id)
+	if !ok {
+		_ = p2.Close()
+		t.Fatal("expected reconnected client to remain in Bridge.Client after old signal goroutine exited")
+	}
+	cl := v.(*Client)
+	cl.mu.Lock()
+	hasSig2 := cl.signal != nil
+	cl.mu.Unlock()
+	if !hasSig2 {
+		_ = p2.Close()
+		t.Fatal("expected newer signal connection to remain active after reconnect")
+	}
+	_ = p2.Close()
+	time.Sleep(40 * time.Millisecond)
+
+	// 2. Repeated invalid WORK_P2P guesses must trigger bridge auth throttling
+	for i := 0; i < bridgeMaxAuthFails; i++ {
+		sP2P, cP2P := net.Pipe()
+		go func() {
+			_, _ = cP2P.Write([]byte(crypt.Md5("wrong-p2p-guess")))
+		}()
+		b.typeDeal(common.WORK_P2P, conn.NewConn(sP2P), c1.Id, "0.27.17")
+		_ = cP2P.Close()
+	}
+	if !b.isBridgeIPBlocked("pipe:0") {
+		t.Fatal("expected repeated invalid WORK_P2P attempts to throttle source IP")
+	}
+
+	// 3. Config mode NEW_TASK for secret tunnel ignores server_port (stores Port=0)
+	stopDrain := make(chan struct{})
+	openedCh := make(chan *file.Tunnel, 2)
+	var drainWG sync.WaitGroup
+	drainWG.Add(1)
+	go func() {
+		defer drainWG.Done()
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case tun := <-b.OpenTask:
+				openedCh <- tun
+			}
+		}
+	}()
+	sCfg, cCfg := net.Pipe()
+	doneCfg := make(chan struct{})
+	go func() {
+		b.getConfig(conn.NewConn(sCfg), false, c1)
+		close(doneCfg)
+	}()
+	cc := conn.NewConn(cCfg)
+	_, _ = cc.SendInfo(&file.Tunnel{
+		Mode:     "secret",
+		Ports:    "19999",
+		Password: "secret-ignore-port-pw",
+		Target:   &file.Target{TargetStr: "127.0.0.1:22"},
+	}, common.NEW_TASK)
+	if !cc.GetAddStatus() {
+		_ = cCfg.Close()
+		<-doneCfg
+		close(stopDrain)
+		drainWG.Wait()
+		t.Fatal("expected NEW_TASK secret tunnel in config mode to succeed")
+	}
+	_ = cCfg.Close()
+	<-doneCfg
+	select {
+	case tun := <-openedCh:
+		if tun.Port != 0 || tun.Mode != "secret" {
+			close(stopDrain)
+			drainWG.Wait()
+			t.Fatalf("expected secret task with Port=0, got %+v", tun)
+		}
+	case <-time.After(2 * time.Second):
+		close(stopDrain)
+		drainWG.Wait()
+		t.Fatal("timed out waiting for opened secret task on OpenTask")
+	}
+	close(stopDrain)
+	drainWG.Wait()
 }

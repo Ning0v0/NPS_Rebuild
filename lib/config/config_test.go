@@ -171,3 +171,15 @@ func TestMultiAccountResolvesRelativeToConfigDir(t *testing.T) {
 		t.Fatalf("expected omitted conn_type to default to tcp, got %q", cfg.CommonConfig.Tp)
 	}
 }
+
+func TestMissingMultiAccountFileReturnsError(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "npc.conf")
+	body := "[common]\nserver_addr=127.0.0.1:8024\n[socks5]\nmode=socks5\nserver_port=19010\nmulti_account=missing_accounts.conf\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+		t.Fatalf("write npc.conf: %v", err)
+	}
+	if _, err := NewConfig(cfgPath); err == nil {
+		t.Fatal("expected NewConfig to fail when referenced multi_account file is missing")
+	}
+}

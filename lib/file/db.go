@@ -152,13 +152,48 @@ func (s *DbUtils) NewTask(t *Tunnel) (err error) {
 	return
 }
 
+// MaxRateLimitKB caps client RateLimit (in KB/s) at 1 TiB/s so bytes/sec conversion
+// never overflows signed int or int64 on 32-bit or 64-bit platforms.
+const MaxRateLimitKB = 1 << 30
+
+// ClampRateLimit clamps a client's KB/s rate limit to [0, MaxRateLimitKB].
+func ClampRateLimit(rateLimitKB int) int {
+	if rateLimitKB < 0 {
+		return 0
+	}
+	if rateLimitKB > MaxRateLimitKB {
+		return MaxRateLimitKB
+	}
+	return rateLimitKB
+}
+
+// NormalizeLocation canonicalizes a host Location path for consistent matching and deduplication.
+func NormalizeLocation(loc string) string {
+	loc = strings.TrimSpace(loc)
+	if loc == "" || loc == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(loc, "/") {
+		loc = "/" + loc
+	}
+	loc = path.Clean(loc)
+	if loc == "" || loc == "." {
+		return "/"
+	}
+	return loc
+}
+
 func (s *DbUtils) UpdateTask(t *Tunnel) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.JsonDb.Tasks.Store(t.Id, t)
 	s.JsonDb.StoreTasksToJsonFile()
 	return nil
 }
 
 func (s *DbUtils) DelTask(id int) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.JsonDb.Tasks.Delete(id)
 	s.JsonDb.StoreTasksToJsonFile()
 	return nil
@@ -191,6 +226,8 @@ func (s *DbUtils) GetTask(id int) (t *Tunnel, err error) {
 }
 
 func (s *DbUtils) DelHost(id int) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.JsonDb.Hosts.Delete(id)
 	s.JsonDb.StoreHostToJsonFile()
 	return nil
@@ -198,18 +235,18 @@ func (s *DbUtils) DelHost(id int) error {
 
 func (s *DbUtils) IsHostExist(h *Host) bool {
 	var exist bool
-	targetLoc := h.Location
-	if targetLoc == "" {
-		targetLoc = "/"
-	}
+	targetLoc := NormalizeLocation(h.Location)
 	s.JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		existingLoc := v.Location
-		if existingLoc == "" {
-			existingLoc = "/"
-		}
-		schemeConflict := strings.EqualFold(v.Scheme, "all") || strings.EqualFold(h.Scheme, "all") || strings.EqualFold(v.Scheme, h.Scheme)
-		if v.Id != h.Id && strings.EqualFold(v.Host, h.Host) && targetLoc == existingLoc && schemeConflict {
+		v.RLock()
+		vid := v.Id
+		vhost := v.Host
+		vloc := v.Location
+		vscheme := v.Scheme
+		v.RUnlock()
+		existingLoc := NormalizeLocation(vloc)
+		schemeConflict := strings.EqualFold(vscheme, "all") || strings.EqualFold(h.Scheme, "all") || strings.EqualFold(vscheme, h.Scheme)
+		if vid != h.Id && strings.EqualFold(vhost, h.Host) && targetLoc == existingLoc && schemeConflict {
 			exist = true
 			return false
 		}
@@ -261,9 +298,7 @@ func (s *DbUtils) NewHost(t *Host) error {
 	if !IsValidHostPattern(t.Host) {
 		return errors.New("invalid host pattern")
 	}
-	if t.Location == "" {
-		t.Location = "/"
-	}
+	t.Location = NormalizeLocation(t.Location)
 	if s.IsHostExist(t) {
 		return errors.New("host has exist")
 	}
@@ -306,6 +341,8 @@ func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, in
 }
 
 func (s *DbUtils) DelClient(id int) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if val, ok := s.JsonDb.Clients.LoadAndDelete(id); ok {
 		if c, ok := val.(*Client); ok && c != nil {
 			c.Lock()
@@ -327,9 +364,7 @@ func (s *DbUtils) NewClient(c *Client) error {
 	if c.Cnf == nil {
 		c.Cnf = new(Config)
 	}
-	if c.RateLimit < 0 {
-		c.RateLimit = 0
-	}
+	c.RateLimit = ClampRateLimit(c.RateLimit)
 	if c.MaxConn < 0 {
 		c.MaxConn = 0
 	}
@@ -366,12 +401,14 @@ reset:
 		}
 		return errors.New("Vkey duplicate, please reset")
 	}
-	if c.RateLimit == 0 {
-		c.Rate = rate.NewRate(int64(2 << 23))
-	} else if c.Rate == nil {
-		c.Rate = rate.NewRate(int64(c.RateLimit * 1024))
+	if c.Rate == nil {
+		if c.RateLimit == 0 {
+			c.Rate = rate.NewRate(int64(2 << 23))
+		} else {
+			c.Rate = rate.NewRate(int64(c.RateLimit) * 1024)
+		}
+		c.Rate.Start()
 	}
-	c.Rate.Start()
 	s.JsonDb.Clients.Store(c.Id, c)
 	s.JsonDb.StoreClientsToJsonFile()
 	return nil
@@ -429,9 +466,9 @@ func (s *DbUtils) UpdateClient(t *Client) error {
 	if t == nil {
 		return errors.New("nil client")
 	}
-	if t.RateLimit < 0 {
-		t.RateLimit = 0
-	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	t.RateLimit = ClampRateLimit(t.RateLimit)
 	if t.RateLimit == 0 {
 		t.Lock()
 		oldRate := t.Rate
@@ -441,8 +478,14 @@ func (s *DbUtils) UpdateClient(t *Client) error {
 		if oldRate != nil {
 			oldRate.Stop()
 		}
+	} else if t.Rate == nil {
+		t.Lock()
+		t.Rate = rate.NewRate(int64(t.RateLimit) * 1024)
+		t.Rate.Start()
+		t.Unlock()
 	}
 	s.JsonDb.Clients.Store(t.Id, t)
+	s.JsonDb.StoreClientsToJsonFile()
 	return nil
 }
 
@@ -496,7 +539,7 @@ func (s *DbUtils) GetHostById(id int) (h *Host, err error) {
 	return
 }
 
-//get key by host from x
+// get key by host from x
 func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err error) {
 	var hosts []*Host
 	//Handling Ported Access
@@ -539,11 +582,7 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 		pattern := v.Host
 		vid := v.Id
 		v.RUnlock()
-		if loc == "" {
-			loc = "/"
-		} else if !strings.HasPrefix(loc, "/") {
-			loc = "/" + loc
-		}
+		loc = NormalizeLocation(loc)
 		cleanLoc := strings.TrimSuffix(loc, "/")
 		if loc == "/" || reqPath == cleanLoc || strings.HasPrefix(reqPath, cleanLoc+"/") {
 			isExact := !strings.Contains(pattern, "*")

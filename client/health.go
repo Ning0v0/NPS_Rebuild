@@ -17,9 +17,10 @@ import (
 )
 
 var (
-	healthMu   sync.Mutex
-	isStart    bool
-	serverConn *conn.Conn
+	healthMu     sync.Mutex
+	isStart      bool
+	serverConn   *conn.Conn
+	healthStopCh chan struct{}
 )
 
 func getHealthConn() *conn.Conn {
@@ -30,18 +31,11 @@ func getHealthConn() *conn.Conn {
 
 func heathCheck(healths []*file.Health, c *conn.Conn) bool {
 	healthMu.Lock()
-	serverConn = c
-	if isStart {
-		healthMu.Unlock()
-		for _, v := range healths {
-			v.Lock()
-			v.HealthMap = make(map[string]int)
-			v.Unlock()
-		}
-		return true
+	if healthStopCh != nil {
+		close(healthStopCh)
+		healthStopCh = nil
 	}
-	isStart = true
-	healthMu.Unlock()
+	serverConn = c
 
 	h := &sheap.IntHeap{}
 	now := time.Now()
@@ -50,30 +44,51 @@ func heathCheck(healths []*file.Health, c *conn.Conn) bool {
 			v.Lock()
 			v.HealthNextTime = now.Add(time.Duration(v.HealthCheckInterval) * time.Second)
 			v.HealthMap = make(map[string]int)
-			nextUnix := v.HealthNextTime.Unix()
+			nextNs := v.HealthNextTime.UnixNano()
 			v.Unlock()
-			heap.Push(h, nextUnix)
+			heap.Push(h, nextNs)
 		}
 	}
-	go session(healths, h)
+	if h.Len() == 0 {
+		isStart = false
+		healthMu.Unlock()
+		return true
+	}
+	stopCh := make(chan struct{})
+	healthStopCh = stopCh
+	isStart = true
+	healthMu.Unlock()
+
+	go session(healths, h, stopCh)
 	return true
 }
 
-func session(healths []*file.Health, h *sheap.IntHeap) {
+func session(healths []*file.Health, h *sheap.IntHeap, stopCh <-chan struct{}) {
 	for {
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
 		if h.Len() == 0 {
 			logs.Error("health check error: no active targets")
 			healthMu.Lock()
-			isStart = false
+			if healthStopCh == stopCh {
+				isStart = false
+				healthStopCh = nil
+			}
 			healthMu.Unlock()
 			return
 		}
-		nextTs := heap.Pop(h).(int64)
-		wait := time.Until(time.Unix(nextTs, 0))
-		if wait > 0 {
+		nextNs := heap.Pop(h).(int64)
+		if wait := time.Until(time.Unix(0, nextNs)); wait > 0 {
 			timer := time.NewTimer(wait)
-			<-timer.C
-			timer.Stop()
+			select {
+			case <-stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		}
 		now := time.Now()
 		for _, v := range healths {
@@ -81,13 +96,13 @@ func session(healths []*file.Health, h *sheap.IntHeap) {
 				continue
 			}
 			v.Lock()
-			due := !v.HealthNextTime.After(now)
+			due := !v.HealthNextTime.After(now) || v.HealthNextTime.UnixNano() <= nextNs
 			if due {
 				v.HealthNextTime = now.Add(time.Duration(v.HealthCheckInterval) * time.Second)
-				nextUnix := v.HealthNextTime.Unix()
+				nextItemNs := v.HealthNextTime.UnixNano()
 				v.Unlock()
 				go check(v)
-				heap.Push(h, nextUnix)
+				heap.Push(h, nextItemNs)
 			} else {
 				v.Unlock()
 			}

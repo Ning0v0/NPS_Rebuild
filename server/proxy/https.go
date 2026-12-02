@@ -26,9 +26,9 @@ const (
 )
 
 type cachedCert struct {
-	cert       *tls.Certificate
-	certMod    time.Time
-	keyMod     time.Time
+	cert    *tls.Certificate
+	certMod time.Time
+	keyMod  time.Time
 }
 
 type HttpsServer struct {
@@ -44,6 +44,7 @@ func NewHttpsServer(l net.Listener, bridge NetBridge, useCache bool, cacheLen in
 	https := &HttpsServer{listener: l}
 	https.bridge = bridge
 	https.useCache = useCache
+	https.cacheLen = cacheLen
 	if useCache {
 		https.cache = cache.New(cacheLen)
 	}
@@ -51,6 +52,8 @@ func NewHttpsServer(l net.Listener, bridge NetBridge, useCache bool, cacheLen in
 }
 
 func (https *HttpsServer) loadCertCached(certFile, keyFile string) (*tls.Certificate, error) {
+	certFile = common.ResolveConfigPath(certFile)
+	keyFile = common.ResolveConfigPath(keyFile)
 	if certFile == "" || keyFile == "" || !common.FileExists(certFile) || !common.FileExists(keyFile) {
 		return nil, errors.New("certificate or key file not found")
 	}
@@ -158,6 +161,10 @@ func (https *HttpsServer) handleHttps(c net.Conn) {
 	if err != nil {
 		_ = c.Close()
 		logs.Notice("the url %s can't be parsed!", hostName)
+		return
+	}
+	if host.Client == nil || host.Target == nil {
+		_ = c.Close()
 		return
 	}
 	if err := https.CheckFlowAndConnNum(host.Client); err != nil {

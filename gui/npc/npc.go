@@ -82,8 +82,13 @@ func makeMainTab() *fyne.Container {
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		var lastMsg string
 		for range ticker.C {
 			msg := common.GetLogMsg()
+			if msg == lastMsg {
+				continue
+			}
+			lastMsg = msg
 			fyne.Do(func() {
 				lo.SetText(msg)
 				slo.Resize(fyne.NewSize(910, 250))
@@ -120,6 +125,9 @@ func sendStatus(label string) {
 }
 
 func onclick(s, v, c string) {
+	s = strings.TrimSpace(s)
+	v = strings.TrimSpace(v)
+	c = strings.TrimSpace(c)
 	uiMu.Lock()
 	start = !start
 	if start {

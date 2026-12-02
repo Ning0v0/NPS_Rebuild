@@ -611,3 +611,113 @@ type failDialBridge struct{}
 func (failDialBridge) SendLinkInfo(_ int, _ *conn.Link, _ *file.Tunnel) (net.Conn, error) {
 	return nil, io.ErrUnexpectedEOF
 }
+
+type protoDialBridge struct{}
+
+func (protoDialBridge) SendLinkInfo(_ int, link *conn.Link, _ *file.Tunnel) (net.Conn, error) {
+	if link != nil && link.ConnType == "udp" {
+		return net.Dial("udp", link.Host)
+	}
+	return net.Dial("tcp", link.Host)
+}
+
+func TestHTTPAndUDPProxyNilSafetyAndMultiTarget(t *testing.T) {
+	db := file.InitDbForTest(t.TempDir())
+
+	// 1. Host with nil Client returns 502 instead of panicking
+	_ = db.NewHost(&file.Host{
+		Id:       30,
+		Host:     "nilcli.test",
+		Scheme:   "all",
+		Location: "/",
+		Target:   &file.Target{TargetStr: "127.0.0.1:80"},
+	})
+	hs := NewHttp(nil, nil, 0, 0, false, 0, false)
+	hs.bridge = dialBridge{}
+	rrNil := httptest.NewRecorder()
+	hs.handleProxyRequest(rrNil, httptest.NewRequest(http.MethodGet, "http://nilcli.test/", nil), "http")
+	if rrNil.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 for host with nil Client, got %d", rrNil.Code)
+	}
+
+	// 2. Host whose Client has Cnf==nil proxies cleanly without panicking
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok-nil-cnf"))
+	}))
+	defer backend.Close()
+	cNilCnf := &file.Client{Id: 31, VerifyKey: "vk-proxy-31", Status: true, Cnf: nil, Flow: &file.Flow{}}
+	_ = db.NewClient(cNilCnf)
+	defer func() { _ = db.DelClient(cNilCnf.Id) }()
+	cNilCnf.Cnf = nil
+	_ = db.NewHost(&file.Host{
+		Id:       31,
+		Host:     "nilcnf.test",
+		Scheme:   "all",
+		Location: "/",
+		Client:   cNilCnf,
+		Target:   &file.Target{TargetStr: strings.TrimPrefix(backend.URL, "http://")},
+	})
+	rrCnf := httptest.NewRecorder()
+	hs.handleProxyRequest(rrCnf, httptest.NewRequest(http.MethodGet, "http://nilcnf.test/", nil), "http")
+	if rrCnf.Code != http.StatusOK || rrCnf.Body.String() != "ok-nil-cnf" {
+		t.Fatalf("expected 200 ok-nil-cnf, got %d %q", rrCnf.Code, rrCnf.Body.String())
+	}
+
+	// 3. UdpModeServer handles nil Flow, nil Client.Cnf, and newline-delimited multi-target TargetStr
+	echoConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp echo: %v", err)
+	}
+	defer echoConn.Close()
+	go func() {
+		buf := make([]byte, 256)
+		n, addr, err := echoConn.ReadFromUDP(buf)
+		if err == nil {
+			_, _ = echoConn.WriteToUDP([]byte("echo:"+string(buf[:n])), addr)
+		}
+	}()
+
+	srvListen, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp server: %v", err)
+	}
+	defer srvListen.Close()
+
+	peerUDP, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen peer udp: %v", err)
+	}
+	defer peerUDP.Close()
+
+	udpTask := &file.Tunnel{
+		Id:     32,
+		Mode:   "udp",
+		Flow:   nil,
+		Client: &file.Client{Id: 32, Status: true, Cnf: nil},
+		Target: &file.Target{TargetStr: echoConn.LocalAddr().String() + "\n" + echoConn.LocalAddr().String()},
+	}
+	udpSrv := NewUdpModeServer(protoDialBridge{}, udpTask)
+	udpSrv.mu.Lock()
+	udpSrv.listener = srvListen
+	udpSrv.mu.Unlock()
+	defer udpSrv.Close()
+
+	clientUDPAddr := peerUDP.LocalAddr().(*net.UDPAddr)
+	doneUDP := make(chan struct{})
+	go func() {
+		defer close(doneUDP)
+		udpSrv.process(clientUDPAddr, []byte("ping-udp"))
+	}()
+
+	_ = peerUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
+	udpResp := make([]byte, 64)
+	n, _, err := peerUDP.ReadFromUDP(udpResp)
+	if err != nil {
+		t.Fatalf("peerUDP ReadFromUDP: %v", err)
+	}
+	if string(udpResp[:n]) != "echo:ping-udp" {
+		t.Fatalf("expected 'echo:ping-udp', got %q", string(udpResp[:n]))
+	}
+	_ = udpSrv.Close()
+	<-doneUDP
+}

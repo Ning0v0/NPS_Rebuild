@@ -2,7 +2,6 @@ package tool
 
 import (
 	"math"
-	"strconv"
 	"sync"
 	"time"
 
@@ -142,11 +141,17 @@ func getSeverStatus(stopCh <-chan struct{}) {
 		}
 		io2, _ := net.IOCounters(false)
 		if len(io2) > 0 && len(io1) > 0 {
-			m["io_send"] = (io2[0].BytesSent - io1[0].BytesSent) * 2
-			m["io_recv"] = (io2[0].BytesRecv - io1[0].BytesRecv) * 2
+			var sendDelta, recvDelta uint64
+			if io2[0].BytesSent >= io1[0].BytesSent {
+				sendDelta = io2[0].BytesSent - io1[0].BytesSent
+			}
+			if io2[0].BytesRecv >= io1[0].BytesRecv {
+				recvDelta = io2[0].BytesRecv - io1[0].BytesRecv
+			}
+			m["io_send"] = sendDelta * 2
+			m["io_recv"] = recvDelta * 2
 		}
-		t := time.Now()
-		m["time"] = strconv.Itoa(t.Hour()) + ":" + strconv.Itoa(t.Minute()) + ":" + strconv.Itoa(t.Second())
+		m["time"] = time.Now().Format("15:04:05")
 
 		for _, v := range conn {
 			m[v.Protocol] = v.Stats["CurrEstab"]

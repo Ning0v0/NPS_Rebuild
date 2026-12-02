@@ -36,7 +36,7 @@ type TRPClient struct {
 	once           sync.Once
 }
 
-//new client
+// new client
 func NewRPClient(svraddr string, vKey string, bridgeConnType string, proxyUrl string, cnf *config.Config, disconnectTime int) *TRPClient {
 	return &TRPClient{
 		svrAddr:        svraddr,
@@ -57,7 +57,7 @@ func GetNowStatus() int {
 	return int(nowStatus.Load())
 }
 
-//start
+// start
 func (s *TRPClient) Start() {
 retry:
 	if s.closed.Load() {
@@ -105,7 +105,7 @@ retry:
 	s.handleMain()
 }
 
-//handle main connection
+// handle main connection
 func (s *TRPClient) handleMain() {
 	defer s.Close()
 	s.mu.Lock()
@@ -195,7 +195,7 @@ func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
 	}
 }
 
-//pmux tunnel
+// pmux tunnel
 func (s *TRPClient) newChan() {
 	defer s.Close()
 	tunnel, err := NewConn(s.bridgeConnType, s.vKey, s.svrAddr, common.WORK_CHAN, s.proxyUrl)
@@ -241,7 +241,11 @@ func (s *TRPClient) handleChan(src net.Conn) {
 		dialType = common.CONN_TCP
 	}
 	// connect to target for tcp/http/udp (raw TCP copy preserves keep-alive, WebSocket, and SSE)
-	if targetConn, err := net.DialTimeout(dialType, lk.Host, lk.Option.Timeout); err != nil {
+	timeout := lk.Option.Timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	if targetConn, err := net.DialTimeout(dialType, lk.Host, timeout); err != nil {
 		logs.Warn("connect to %s error %s", lk.Host, err.Error())
 		_ = src.Close()
 	} else {
@@ -261,8 +265,8 @@ func (s *TRPClient) handleUdp(serverConn net.Conn) {
 	defer local.Close()
 	go func() {
 		defer serverConn.Close()
-		b := common.BufPoolUdp.Get().([]byte)
-		defer common.BufPoolUdp.Put(b)
+		b := common.BufPoolMax.Get().([]byte)
+		defer common.PutBufPoolMax(b)
 		for {
 			n, raddr, err := local.ReadFrom(b)
 			if err != nil {
@@ -284,8 +288,8 @@ func (s *TRPClient) handleUdp(serverConn net.Conn) {
 			}
 		}
 	}()
-	b := common.BufPoolUdp.Get().([]byte)
-	defer common.BufPoolUdp.Put(b)
+	b := common.BufPoolMax.Get().([]byte)
+	defer common.PutBufPoolMax(b)
 	var pktLen int32
 	for {
 		if err := binary.Read(serverConn, binary.LittleEndian, &pktLen); err != nil {
