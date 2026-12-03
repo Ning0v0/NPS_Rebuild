@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	healthMu     sync.Mutex
-	isStart      bool
-	serverConn   *conn.Conn
-	healthStopCh chan struct{}
+	healthMu      sync.Mutex
+	healthWriteMu sync.Mutex
+	isStart       bool
+	serverConn    *conn.Conn
+	healthStopCh  chan struct{}
 )
 
 func getHealthConn() *conn.Conn {
@@ -146,11 +147,15 @@ func check(t *file.Health) {
 		if err != nil {
 			t.HealthMap[v]++
 			if t.HealthMap[v] == t.HealthMaxFail && sc != nil {
+				healthWriteMu.Lock()
 				_, _ = sc.SendHealthInfo(v, "0")
+				healthWriteMu.Unlock()
 			}
 		} else if t.HealthMap[v] >= t.HealthMaxFail {
 			if sc != nil {
+				healthWriteMu.Lock()
 				_, _ = sc.SendHealthInfo(v, "1")
+				healthWriteMu.Unlock()
 			}
 			t.HealthMap[v] = 0
 		} else {

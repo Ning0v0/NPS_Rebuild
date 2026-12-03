@@ -24,46 +24,19 @@ const (
 
 var (
 	changePassCfgMu sync.Mutex
-	changePassRecMu sync.Mutex
-	changePassFails = make(map[string]*record)
+	changePassLimit = common.NewIPRateLimiter(maxChangePassFailsPerMin, time.Minute, maxTrackedChangePassIPs)
 )
 
 func allowChangePassAttempt(ip string, now time.Time) bool {
-	changePassRecMu.Lock()
-	defer changePassRecMu.Unlock()
-	for k, v := range changePassFails {
-		if now.Sub(v.lastLoginTime) >= time.Minute {
-			delete(changePassFails, k)
-		}
-	}
-	if rec, ok := changePassFails[ip]; ok {
-		return rec.hasLoginFailTimes < maxChangePassFailsPerMin
-	}
-	return true
+	return !changePassLimit.IsBlocked(ip, now)
 }
 
 func recordChangePassFailure(ip string, now time.Time) {
-	changePassRecMu.Lock()
-	defer changePassRecMu.Unlock()
-	if rec, ok := changePassFails[ip]; ok {
-		if now.Sub(rec.lastLoginTime) >= time.Minute {
-			rec.hasLoginFailTimes = 1
-		} else {
-			rec.hasLoginFailTimes++
-		}
-		rec.lastLoginTime = now
-		return
-	}
-	if len(changePassFails) >= maxTrackedChangePassIPs {
-		return
-	}
-	changePassFails[ip] = &record{hasLoginFailTimes: 1, lastLoginTime: now}
+	changePassLimit.RecordFailure(ip, now)
 }
 
 func clearChangePassFailure(ip string) {
-	changePassRecMu.Lock()
-	delete(changePassFails, ip)
-	changePassRecMu.Unlock()
+	changePassLimit.Clear(ip)
 }
 
 var allowedTunnelModes = map[string]bool{
@@ -183,6 +156,7 @@ func (s *IndexController) ChangePassword() {
 		return
 	}
 	_ = beego.AppConfig.Set("web_password", hashed)
+	bumpAdminSessionEpoch()
 	clearChangePassFailure(ip)
 	safeDestroySession(&s.Controller)
 	s.ajaxOk("password changed successfully")
@@ -403,11 +377,7 @@ func (s *IndexController) Add() {
 		s.ajaxErr(err.Error())
 		return
 	}
-	if t.Client.MaxTunnelNum != 0 && t.Client.GetTunnelNum() >= t.Client.MaxTunnelNum {
-		s.ajaxErr("The number of tunnels exceeds the limit")
-		return
-	}
-	if err := file.GetDb().NewTask(t); err != nil {
+	if err := file.GetDb().NewTaskWithQuota(t); err != nil {
 		s.ajaxErr(err.Error())
 		return
 	}
@@ -456,7 +426,7 @@ func (s *IndexController) Edit() {
 				t.Target = &file.Target{}
 			}
 			t.Unlock()
-			s.Data["t"] = t
+			s.Data["t"] = sanitizeTunnel(t)
 		}
 		s.setInfo("edit tunnel")
 		s.display()
@@ -472,10 +442,15 @@ func (s *IndexController) Edit() {
 		s.ajaxErr("invalid tunnel mode")
 		return
 	}
+	t.RLock()
+	oldClient := t.Client
+	oldPort := t.Port
+	oldMode := t.Mode
+	t.RUnlock()
 	clientId := s.getIntNoErr("client_id")
 	if !s.isAdmin() {
 		cid, ok := s.currentClientIDVal()
-		if !ok || t.Client == nil || t.Client.Id != cid {
+		if !ok || oldClient == nil || oldClient.Id != cid {
 			s.abortForbidden("forbidden")
 			return
 		}
@@ -486,16 +461,13 @@ func (s *IndexController) Edit() {
 		s.ajaxErr("modified error,the client is not exist")
 		return
 	}
-	t.RLock()
-	oldClient := t.Client
-	t.RUnlock()
-	if (oldClient == nil || oldClient.Id != client.Id) && client.MaxTunnelNum != 0 && client.GetTunnelNum() >= client.MaxTunnelNum {
+	if (oldClient == nil || oldClient.Id != client.Id) && client.GetMaxTunnelNum() != 0 && client.GetTunnelNum() >= client.GetMaxTunnelNum() {
 		s.ajaxErr("The number of tunnels exceeds the limit")
 		return
 	}
 	newPort := s.getIntNoErr("port")
 	// Validate port against newMode whenever port changes OR mode changes (prevents secret->tcp allow_ports bypass).
-	if newPort != t.Port || newMode != t.Mode {
+	if newPort != oldPort || newMode != oldMode {
 		if !tool.TestServerPort(newPort, newMode) {
 			s.ajaxErr("The port cannot be opened because it may has been occupied or is no longer allowed.")
 			return
@@ -713,7 +685,7 @@ func (s *IndexController) EditHost() {
 				h.Target = &file.Target{}
 			}
 			h.Unlock()
-			s.Data["h"] = h
+			s.Data["h"] = sanitizeHost(h)
 		}
 		s.setInfo("edit")
 		s.display("index/hedit")
@@ -724,10 +696,13 @@ func (s *IndexController) EditHost() {
 		s.ajaxErr("host not found")
 		return
 	}
+	h.RLock()
+	oldHostClient := h.Client
+	h.RUnlock()
 	clientId := s.getIntNoErr("client_id")
 	if !s.isAdmin() {
 		cid, ok := s.currentClientIDVal()
-		if !ok || h.Client == nil || h.Client.Id != cid {
+		if !ok || oldHostClient == nil || oldHostClient.Id != cid {
 			s.abortForbidden("forbidden")
 			return
 		}

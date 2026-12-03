@@ -38,7 +38,13 @@ func InitConnectionService() {
 			logs.Error("invalid bridge_port:", err)
 			return
 		}
-		pMux = pmux.NewPortMux(port, beego.AppConfig.DefaultString("web_host", ""))
+		pMux = pmux.NewPortMuxWithServices(
+			port,
+			beego.AppConfig.DefaultString("web_host", ""),
+			httpPort == bridgePort,
+			httpsPort == bridgePort,
+			webPort == bridgePort,
+		)
 	}
 }
 

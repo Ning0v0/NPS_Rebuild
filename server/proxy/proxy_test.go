@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"encoding/base64"
 	"io"
@@ -790,5 +792,79 @@ func TestHttpOrTLSListenerPeeksTLSAndPlainHTTP(t *testing.T) {
 	_ = respHTTP.Body.Close()
 	if respHTTP.StatusCode != http.StatusPermanentRedirect || respHTTP.Header.Get("Location") != "https://"+addr+"/login/index" {
 		t.Fatalf("expected 308 redirect to https://%s/login/index, got %d loc=%q", addr, respHTTP.StatusCode, respHTTP.Header.Get("Location"))
+	}
+}
+
+func TestHTTPCacheAcceptEncodingIsolationAndVaryCheck(t *testing.T) {
+	db := file.InitDbForTest(t.TempDir())
+	var hits atomic.Int32
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	_, _ = zw.Write([]byte("GZIP_PAYLOAD_DATA"))
+	_ = zw.Close()
+	realGzip := gzBuf.Bytes()
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/vary-origin" {
+			w.Header().Set("Vary", "Origin")
+			_, _ = w.Write([]byte("origin=" + r.Header.Get("Origin")))
+			return
+		}
+		w.Header().Set("Vary", "Accept-Encoding")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(realGzip)
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN_BYTES"))
+	}))
+	defer backend.Close()
+
+	c := &file.Client{Id: 70, VerifyKey: "vk-enc-70", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewClient(c)
+	defer func() { _ = db.DelClient(c.Id) }()
+	_ = db.NewHost(&file.Host{
+		Id:       70,
+		Host:     "enc.test",
+		Scheme:   "all",
+		Location: "/",
+		Client:   c,
+		Flow:     &file.Flow{},
+		Target:   &file.Target{TargetStr: strings.TrimPrefix(backend.URL, "http://")},
+	})
+
+	hs := NewHttp(nil, nil, 0, 0, true, 32, false)
+	hs.Bridge = dialBridge{}
+
+	// 1. Gzip client caches compressed GZIP_PAYLOAD_DATA
+	reqGzip := httptest.NewRequest(http.MethodGet, "http://enc.test/asset.js", nil)
+	reqGzip.Header.Set("Accept-Encoding", "gzip, deflate")
+	rrGzip := httptest.NewRecorder()
+	hs.handleProxyRequest(rrGzip, reqGzip, "http")
+	if rrGzip.Code != http.StatusOK || rrGzip.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzipped 200 response, got %d headers=%v", rrGzip.Code, rrGzip.Header())
+	}
+
+	// 2. Non-gzip client must NOT receive cached gzipped bytes
+	reqPlain := httptest.NewRequest(http.MethodGet, "http://enc.test/asset.js", nil)
+	rrPlain := httptest.NewRecorder()
+	hs.handleProxyRequest(rrPlain, reqPlain, "http")
+	if rrPlain.Body.String() != "PLAIN_BYTES" || rrPlain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("cache encoding poisoning: plain client received %q headers=%v", rrPlain.Body.String(), rrPlain.Header())
+	}
+
+	// 3. Vary: Origin must not be cached across origins
+	reqO1 := httptest.NewRequest(http.MethodGet, "http://enc.test/vary-origin", nil)
+	reqO1.Header.Set("Origin", "https://a.test")
+	rrO1 := httptest.NewRecorder()
+	hs.handleProxyRequest(rrO1, reqO1, "http")
+
+	reqO2 := httptest.NewRequest(http.MethodGet, "http://enc.test/vary-origin", nil)
+	reqO2.Header.Set("Origin", "https://b.test")
+	rrO2 := httptest.NewRecorder()
+	hs.handleProxyRequest(rrO2, reqO2, "http")
+	if rrO2.Body.String() != "origin=https://b.test" {
+		t.Fatalf("Vary: Origin leaked cached origin response: %q", rrO2.Body.String())
 	}
 }

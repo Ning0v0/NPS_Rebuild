@@ -104,7 +104,27 @@ func UpdateConfigKey(filePath, key, value string) error {
 		return err
 	}
 	if err := os.Rename(tmpName, filePath); err != nil {
-		return err
+		// Single-file container bind mounts (e.g. -v ./nps.conf:/conf/nps.conf) often
+		// reject rename with EBUSY/EXDEV; fall back to in-place truncated write.
+		f, openErr := os.OpenFile(filePath, os.O_WRONLY|os.O_TRUNC, 0600)
+		if openErr != nil {
+			return err
+		}
+		_, writeErr := f.WriteString(newContent)
+		syncErr := f.Sync()
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		_ = os.Remove(tmpName)
+		cleanup = false
+		return nil
 	}
 	cleanup = false
 	return nil

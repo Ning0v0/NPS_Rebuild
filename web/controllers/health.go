@@ -18,6 +18,48 @@ type HealthController struct {
 	beego.Controller
 }
 
+func (h *HealthController) isAuthedAdminOrAPI() (authed bool, rateLimited bool) {
+	isAdminSess, _ := h.GetSession("isAdmin").(bool)
+	if h.GetSession("auth") == true && isAdminSess {
+		epoch, ok := h.GetSession("adminEpoch").(uint64)
+		if ok && epoch == currentAdminSessionEpoch() {
+			return true, false
+		}
+	}
+	nowTime := time.Now()
+	nowUnix := nowTime.Unix()
+	md5Key := h.GetString("auth_key")
+	ts, _ := h.GetInt("timestamp", 0)
+	cfgKey := beego.AppConfig.DefaultString("auth_key", "")
+	hmacSig := h.Ctx.Input.Header("X-NPS-Signature")
+	hmacTs := h.Ctx.Input.Header("X-NPS-Timestamp")
+	hmacNonce := h.Ctx.Input.Header("X-NPS-Nonce")
+	hmacBodyHash := h.Ctx.Input.Header("X-NPS-Body-SHA256")
+	hasAPICreds := md5Key != "" || hmacSig != "" || hmacTs != ""
+	clientIP := resolveClientIP(h.Ctx.Request)
+	if hasAPICreds && apiAuthLimiter.IsBlocked(clientIP, nowTime) {
+		return false, true
+	}
+	if isValidHMACAPIAuth(
+		hmacSig,
+		hmacTs,
+		hmacNonce,
+		hmacBodyHash,
+		h.Ctx.Input.RequestBody,
+		h.Ctx.Request.Method,
+		h.Ctx.Request.URL.Path,
+		cfgKey,
+		nowUnix,
+	) || isValidAPIAuth(md5Key, ts, cfgKey, nowUnix) {
+		apiAuthLimiter.Clear(clientIP)
+		return true, false
+	}
+	if hasAPICreds {
+		apiAuthLimiter.RecordFailure(clientIP, nowTime)
+	}
+	return false, false
+}
+
 func collectMetricsSnapshot() (clientsTotal, clientsOnline, tunnelsTotal, tunnelsRunning, hostsTotal int, inletBytes, exportBytes, activeConns int64) {
 	db := file.GetDb()
 	if db == nil || db.JsonDb == nil {
@@ -25,20 +67,26 @@ func collectMetricsSnapshot() (clientsTotal, clientsOnline, tunnelsTotal, tunnel
 	}
 	db.JsonDb.Clients.Range(func(_, v interface{}) bool {
 		c := v.(*file.Client)
-		if c.NoDisplay {
+		c.RLock()
+		noDisplay := c.NoDisplay
+		connected := c.IsConnect
+		cid := c.Id
+		cFlow := c.Flow
+		c.RUnlock()
+		if noDisplay {
 			return true
 		}
 		clientsTotal++
 		if server.Bridge != nil {
-			if _, ok := server.Bridge.Client.Load(c.Id); ok {
+			if _, ok := server.Bridge.Client.Load(cid); ok {
 				clientsOnline++
 			}
-		} else if c.IsConnect {
+		} else if connected {
 			clientsOnline++
 		}
 		activeConns += int64(atomic.LoadInt32(&c.NowConn))
-		if c.Flow != nil {
-			in, out := c.Flow.Snapshot()
+		if cFlow != nil {
+			in, out := cFlow.Snapshot()
 			inletBytes += in
 			exportBytes += out
 		}
@@ -55,8 +103,21 @@ func collectMetricsSnapshot() (clientsTotal, clientsOnline, tunnelsTotal, tunnel
 	return
 }
 
-// Healthz returns a lightweight JSON liveness/readiness response suitable for Docker/Kubernetes probes.
+// Healthz returns minimal {"status":"ok"} to unauthenticated probes (such as Docker/Kubernetes
+// loopback healthchecks) and full server telemetry only when authenticated.
 func (h *HealthController) Healthz() {
+	if !IsRequestHTTPS(h.Ctx.Request) && !IsLoopbackHealthProbe(h.Ctx.Request) {
+		rejectInsecureHTTP(&h.Controller)
+		return
+	}
+	authed, _ := h.isAuthedAdminOrAPI()
+	if !authed {
+		h.Data["json"] = map[string]interface{}{
+			"status": "ok",
+		}
+		_ = h.ServeJSON()
+		return
+	}
 	clientsTotal, clientsOnline, tunnelsTotal, tunnelsRunning, hostsTotal, _, _, _ := collectMetricsSnapshot()
 	h.Data["json"] = map[string]interface{}{
 		"status":          "ok",
@@ -72,26 +133,19 @@ func (h *HealthController) Healthz() {
 
 // Metrics serves Prometheus-format metrics when metrics_enabled=true or when authenticated via admin session / API key.
 func (h *HealthController) Metrics() {
+	if !IsRequestHTTPS(h.Ctx.Request) {
+		rejectInsecureHTTP(&h.Controller)
+		return
+	}
 	metricsEnabled, _ := beego.AppConfig.Bool("metrics_enabled")
 	if !metricsEnabled {
-		nowUnix := time.Now().Unix()
-		md5Key := h.GetString("auth_key")
-		ts, _ := h.GetInt("timestamp", 0)
-		cfgKey := beego.AppConfig.DefaultString("auth_key", "")
-		isAuthedAPI := isValidHMACAPIAuth(
-			h.Ctx.Input.Header("X-NPS-Signature"),
-			h.Ctx.Input.Header("X-NPS-Timestamp"),
-			h.Ctx.Input.Header("X-NPS-Nonce"),
-			h.Ctx.Input.Header("X-NPS-Body-SHA256"),
-			h.Ctx.Input.RequestBody,
-			h.Ctx.Request.Method,
-			h.Ctx.Request.URL.Path,
-			cfgKey,
-			nowUnix,
-		) || isValidAPIAuth(md5Key, ts, cfgKey, nowUnix)
-		isAdminSess, _ := h.GetSession("isAdmin").(bool)
-		isAuthedSess := h.GetSession("auth") == true && isAdminSess
-		if !isAuthedAPI && !isAuthedSess {
+		authed, rateLimited := h.isAuthedAdminOrAPI()
+		if rateLimited {
+			h.Ctx.Output.SetStatus(http.StatusTooManyRequests)
+			_ = h.Ctx.Output.Body([]byte("too many invalid API auth attempts\n"))
+			return
+		}
+		if !authed {
 			h.Ctx.Output.SetStatus(http.StatusForbidden)
 			_ = h.Ctx.Output.Body([]byte("metrics disabled; enable metrics_enabled=true or authenticate as admin\n"))
 			return

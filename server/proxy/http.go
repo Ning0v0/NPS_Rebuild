@@ -175,6 +175,20 @@ func canUseCache(r *http.Request) bool {
 	return true
 }
 
+func acceptEncodingCacheKey(r *http.Request) string {
+	ae := strings.ToLower(r.Header.Get("Accept-Encoding"))
+	if ae == "" {
+		return ""
+	}
+	var encs []string
+	for _, tok := range []string{"br", "deflate", "gzip", "zstd"} {
+		if strings.Contains(ae, tok) {
+			encs = append(encs, tok)
+		}
+	}
+	return strings.Join(encs, ",")
+}
+
 func isCacheableResponse(resp *http.Response) bool {
 	if resp.StatusCode != http.StatusOK {
 		return false
@@ -193,9 +207,13 @@ func isCacheableResponse(resp *http.Response) bool {
 	if strings.Contains(strings.ToLower(resp.Header.Get("Pragma")), "no-cache") {
 		return false
 	}
-	vary := strings.ToLower(resp.Header.Get("Vary"))
-	if strings.Contains(vary, "*") || strings.Contains(vary, "cookie") || strings.Contains(vary, "authorization") {
-		return false
+	for _, varyVal := range resp.Header.Values("Vary") {
+		for _, field := range strings.Split(varyVal, ",") {
+			f := strings.ToLower(strings.TrimSpace(field))
+			if f != "" && f != "accept-encoding" {
+				return false
+			}
+		}
 	}
 	if resp.ContentLength > maxCacheBodyBytes {
 		return false
@@ -230,22 +248,36 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 		s.writeErrorPage(w, http.StatusNotFound)
 		return
 	}
-	if host.Client == nil || host.Target == nil {
+	host.RLock()
+	hostID := host.Id
+	hostClient := host.Client
+	hostTarget := host.Target
+	hostPattern := host.Host
+	hostFlow := host.Flow
+	hostChange := host.HostChange
+	headerChange := host.HeaderChange
+	host.RUnlock()
+
+	if hostClient == nil || hostTarget == nil {
 		s.writeErrorPage(w, http.StatusBadGateway)
 		return
 	}
-	if err := s.CheckFlowAndConnNum(host.Client); err != nil {
-		logs.Warn("client id %d, host id %d, error %s, when %s connection", host.Client.Id, host.Id, err.Error(), scheme)
+	if err := s.CheckFlowAndConnNum(hostClient); err != nil {
+		logs.Warn("client id %d, host id %d, error %s, when %s connection", hostClient.Id, hostID, err.Error(), scheme)
 		http.Error(w, "service unavailable", http.StatusTooManyRequests)
 		return
 	}
-	defer host.Client.AddConn()
+	defer hostClient.AddConn()
 
-	host.Client.RLock()
-	clientCnf := host.Client.Cnf
-	clientID := host.Client.Id
-	clientRate := host.Client.Rate
-	host.Client.RUnlock()
+	hostClient.RLock()
+	var clientCnf *file.Config
+	if hostClient.Cnf != nil {
+		cp := *hostClient.Cnf
+		clientCnf = &cp
+	}
+	clientID := hostClient.Id
+	clientRate := hostClient.Rate
+	hostClient.RUnlock()
 
 	if clientCnf != nil && clientCnf.U != "" && clientCnf.P != "" {
 		if !common.CheckAuth(r, clientCnf.U, clientCnf.P) {
@@ -257,13 +289,13 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 
 	cacheKey := ""
 	if s.useCache && s.cache != nil && canUseCache(r) {
-		// Use the actual lowercased request host (not host.Host) so wildcard rules
-		// like *.example.com cannot collide across different subdomains.
+		// Use the actual lowercased request host (not host.Host) and Accept-Encoding
+		// so wildcard rules and compressed/uncompressed encodings never collide.
 		reqHost := strings.ToLower(strings.TrimSpace(r.Host))
 		if reqHost == "" {
-			reqHost = strings.ToLower(host.Host)
+			reqHost = strings.ToLower(hostPattern)
 		}
-		cacheKey = scheme + "|" + reqHost + "|" + r.URL.RequestURI()
+		cacheKey = scheme + "|" + reqHost + "|" + acceptEncodingCacheKey(r) + "|" + r.URL.RequestURI()
 		if v, ok := s.cache.Get(cacheKey); ok {
 			cached := v.(*cachedHTTPResponse)
 			for k, vals := range cached.header {
@@ -274,15 +306,15 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 			w.WriteHeader(cached.statusCode)
 			if r.Method != http.MethodHead {
 				n, _ := w.Write(cached.body)
-				if host.Flow != nil {
-					host.Flow.Add(0, int64(n))
+				if hostFlow != nil {
+					hostFlow.Add(0, int64(n))
 				}
 			}
 			return
 		}
 	}
 
-	targetAddr, err := host.Target.GetRandomTarget()
+	targetAddr, err := hostTarget.GetRandomTarget()
 	if err != nil {
 		logs.Warn(err.Error())
 		s.writeErrorPage(w, http.StatusBadGateway)
@@ -294,11 +326,14 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 		isCrypt = clientCnf.Crypt
 		isCompress = clientCnf.Compress
 	}
-	localProxy := host.Target.LocalProxy
+	hostTarget.RLock()
+	localProxy := hostTarget.LocalProxy
+	hostTarget.RUnlock()
 
 	// Build single-request ReverseProxy whose DialContext tunnels through NPS bridge
 	transport := &http.Transport{
 		DisableKeepAlives:     true,
+		DisableCompression:    true,
 		ResponseHeaderTimeout: 60 * time.Second,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			lk := conn.NewLink(common.CONN_TCP, targetAddr, isCrypt, isCompress, r.RemoteAddr, localProxy)
@@ -311,7 +346,7 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 			return &flowNetConn{
 				rw:   rw,
 				raw:  rawTarget,
-				flow: host.Flow,
+				flow: hostFlow,
 			}, nil
 		},
 	}
@@ -333,7 +368,7 @@ func (s *httpServer) handleProxyRequest(w http.ResponseWriter, r *http.Request, 
 					pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
 				}
 			}
-			common.ChangeHostAndHeader(pr.Out, host.HostChange, host.HeaderChange, pr.In.RemoteAddr, s.addOrigin)
+			common.ChangeHostAndHeader(pr.Out, hostChange, headerChange, pr.In.RemoteAddr, s.addOrigin)
 			if _, ok := pr.Out.Header["User-Agent"]; !ok {
 				pr.Out.Header.Set("User-Agent", "")
 			}

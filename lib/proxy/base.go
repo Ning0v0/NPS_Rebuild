@@ -74,10 +74,12 @@ func (s *BaseServer) CheckFlowAndConnNum(client *file.Client) error {
 	if !enabled {
 		return errors.New("client is disabled")
 	}
-	if client.Flow != nil && client.Flow.FlowLimit > 0 {
-		in, out := client.Flow.Snapshot()
-		if (client.Flow.FlowLimit << 20) < (in + out) {
-			return errors.New("Traffic exceeded")
+	if client.Flow != nil {
+		if limit := client.Flow.Limit(); limit > 0 {
+			in, out := client.Flow.Snapshot()
+			if (limit << 20) < (in + out) {
+				return errors.New("Traffic exceeded")
+			}
 		}
 	}
 	if !client.GetConn() {
@@ -87,11 +89,8 @@ func (s *BaseServer) CheckFlowAndConnNum(client *file.Client) error {
 }
 
 func (s *BaseServer) DealClient(c *conn.Conn, client *file.Client, addr string, rb []byte, tp string, f func(), flow *file.Flow, localProxy bool) error {
-	var useCrypt, useCompress bool
-	if client.Cnf != nil {
-		useCrypt = client.Cnf.Crypt
-		useCompress = client.Cnf.Compress
-	}
+	useCrypt, useCompress := client.SnapshotConfig()
+	clientRate := client.GetRate()
 	link := conn.NewLink(tp, addr, useCrypt, useCompress, c.Conn.RemoteAddr().String(), localProxy)
 	if target, err := s.Bridge.SendLinkInfo(client.Id, link, s.Task); err != nil {
 		logs.Warn("get connection from client id %d  error %s", client.Id, err.Error())
@@ -101,7 +100,7 @@ func (s *BaseServer) DealClient(c *conn.Conn, client *file.Client, addr string, 
 		if f != nil {
 			f()
 		}
-		conn.CopyWaitGroup(target, c.Conn, link.Crypt, link.Compress, client.Rate, flow, true, rb)
+		conn.CopyWaitGroup(target, c.Conn, link.Crypt, link.Compress, clientRate, flow, true, rb)
 	}
 	return nil
 }

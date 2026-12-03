@@ -31,7 +31,7 @@ build_server() {
   else
     CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$bin_name" ./cmd/nps
   fi
-  tar -czf "${out_name}.tar.gz" conf/nps.conf conf/tasks.json conf/clients.json conf/hosts.json conf/server.key conf/server.pem web/views web/static "$bin_name"
+  tar -czf "${out_name}.tar.gz" conf/nps.conf conf/tasks.json conf/clients.json conf/hosts.json web/views web/static "$bin_name"
   rm -f "$bin_name"
 }
 

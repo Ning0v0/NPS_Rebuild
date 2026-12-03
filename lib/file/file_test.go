@@ -321,3 +321,65 @@ func TestAddConnClampsZeroHostLocationAndSecretHasTunnel(t *testing.T) {
 		t.Fatal("expected HasTunnel not to confuse secret mode with p2p mode")
 	}
 }
+
+func TestNewTaskWithQuotaAtomicAndMd5Index(t *testing.T) {
+	db := InitDbForTest(t.TempDir())
+	c := &Client{
+		Id:           42,
+		VerifyKey:    "vkey-quota-42",
+		Status:       true,
+		MaxTunnelNum: 3,
+		Cnf:          &Config{},
+		Flow:         &Flow{},
+	}
+	if err := db.NewClient(c); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = db.DelClient(c.Id) }()
+
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			tun := &Tunnel{
+				Mode:     "secret",
+				Password: "pwd-quota-" + string(rune('a'+idx)),
+				Status:   true,
+				Client:   c,
+				Target:   &Target{TargetStr: "127.0.0.1:22"},
+			}
+			if err := db.NewTaskWithQuota(tun); err == nil {
+				okCount.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if okCount.Load() != 3 {
+		t.Fatalf("expected exactly 3 tasks under MaxTunnelNum=3, got %d", okCount.Load())
+	}
+
+	// Verify UpdateTask and DelTask keep O(1) MD5 index consistent
+	first := &Tunnel{Mode: "p2p", Password: "p2p-old-password", Status: true, Client: c, Target: &Target{}}
+	if err := db.NewTask(first); err != nil {
+		t.Fatalf("NewTask p2p: %v", err)
+	}
+	if got := db.GetTaskByMd5Password(crypt.Md5("p2p-old-password")); got == nil || got.Id != first.Id {
+		t.Fatalf("expected indexed task id=%d, got %+v", first.Id, got)
+	}
+	first.Lock()
+	first.Password = "p2p-new-password"
+	first.Unlock()
+	_ = db.UpdateTask(first)
+	if got := db.GetTaskByMd5Password(crypt.Md5("p2p-old-password")); got != nil {
+		t.Fatal("old password should no longer resolve after UpdateTask")
+	}
+	if got := db.GetTaskByMd5Password(crypt.Md5("p2p-new-password")); got == nil || got.Id != first.Id {
+		t.Fatalf("new password failed to resolve after UpdateTask: %+v", got)
+	}
+	_ = db.DelTask(first.Id)
+	if got := db.GetTaskByMd5Password(crypt.Md5("p2p-new-password")); got != nil {
+		t.Fatal("deleted task password should not resolve after DelTask")
+	}
+}

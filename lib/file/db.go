@@ -72,13 +72,19 @@ func (s *DbUtils) GetClientList(start, length int, search, sort, order string, c
 	for _, key := range keys {
 		if value, ok := s.JsonDb.Clients.Load(key); ok {
 			v := value.(*Client)
-			if v.NoDisplay {
+			v.RLock()
+			noDisplay := v.NoDisplay
+			cid := v.Id
+			vkey := v.VerifyKey
+			remark := v.Remark
+			v.RUnlock()
+			if noDisplay {
 				continue
 			}
-			if clientId != 0 && clientId != v.Id {
+			if clientId != 0 && clientId != cid {
 				continue
 			}
-			if search != "" && !(v.Id == common.GetIntNoErrByStr(search) || strings.Contains(v.VerifyKey, search) || strings.Contains(v.Remark, search)) {
+			if search != "" && !(cid == common.GetIntNoErrByStr(search) || strings.Contains(vkey, search) || strings.Contains(remark, search)) {
 				continue
 			}
 			cnt++
@@ -119,15 +125,34 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 }
 
 func (s *DbUtils) NewTask(t *Tunnel) (err error) {
+	return s.newTaskLocked(t, false)
+}
+
+// NewTaskWithQuota atomically enforces t.Client.MaxTunnelNum and stores t under writeMu.
+func (s *DbUtils) NewTaskWithQuota(t *Tunnel) error {
+	return s.newTaskLocked(t, true)
+}
+
+func (s *DbUtils) newTaskLocked(t *Tunnel, enforceQuota bool) (err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if enforceQuota && t.Client != nil {
+		maxTun := t.Client.GetMaxTunnelNum()
+		if maxTun != 0 && t.Client.GetTunnelNum() >= maxTun {
+			return errors.New("The number of tunnels exceeds the limit")
+		}
+	}
 	if t.Mode == "secret" || t.Mode == "p2p" {
 		if strings.TrimSpace(t.Password) == "" {
 			return errors.New("secret/p2p mode requires a non-empty password")
 		}
 		s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
 			v := value.(*Tunnel)
-			if (v.Mode == "secret" || v.Mode == "p2p") && v.Password == t.Password {
+			v.RLock()
+			vmode := v.Mode
+			vpwd := v.Password
+			v.RUnlock()
+			if (vmode == "secret" || vmode == "p2p") && vpwd == t.Password {
 				err = fmt.Errorf("secret mode keys %s must be unique", t.Password)
 				return false
 			}
@@ -148,6 +173,7 @@ func (s *DbUtils) NewTask(t *Tunnel) (err error) {
 		}
 	}
 	s.JsonDb.Tasks.Store(t.Id, t)
+	s.JsonDb.IndexTask(t)
 	s.JsonDb.StoreTasksToJsonFile()
 	return
 }
@@ -187,6 +213,7 @@ func (s *DbUtils) UpdateTask(t *Tunnel) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.JsonDb.Tasks.Store(t.Id, t)
+	s.JsonDb.IndexTask(t)
 	s.JsonDb.StoreTasksToJsonFile()
 	return nil
 }
@@ -195,25 +222,15 @@ func (s *DbUtils) DelTask(id int) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.JsonDb.Tasks.Delete(id)
+	s.JsonDb.UnindexTask(id)
 	s.JsonDb.StoreTasksToJsonFile()
 	return nil
 }
 
-// GetTaskByMd5Password looks up an active secret or p2p tunnel by MD5(password).
+// GetTaskByMd5Password looks up an active secret or p2p tunnel by MD5(password) in O(1).
 // Never matches non-secret/p2p tunnels or empty passwords.
 func (s *DbUtils) GetTaskByMd5Password(p string) (t *Tunnel) {
-	if p == "" {
-		return nil
-	}
-	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		v := value.(*Tunnel)
-		if (v.Mode == "secret" || v.Mode == "p2p") && v.Password != "" && crypt.ConstantTimeEqual(crypt.Md5(v.Password), p) {
-			t = v
-			return false
-		}
-		return true
-	})
-	return
+	return s.JsonDb.LookupTaskByMd5(p)
 }
 
 func (s *DbUtils) GetTask(id int) (t *Tunnel, err error) {
@@ -324,10 +341,16 @@ func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, in
 	for _, key := range keys {
 		if value, ok := s.JsonDb.Hosts.Load(key); ok {
 			v := value.(*Host)
-			if search != "" && !(v.Id == common.GetIntNoErrByStr(search) || strings.Contains(v.Host, search) || strings.Contains(v.Remark, search)) {
+			v.RLock()
+			hid := v.Id
+			vhost := v.Host
+			vremark := v.Remark
+			vc := v.Client
+			v.RUnlock()
+			if search != "" && !(hid == common.GetIntNoErrByStr(search) || strings.Contains(vhost, search) || strings.Contains(vremark, search)) {
 				continue
 			}
-			if id == 0 || (v.Client != nil && v.Client.Id == id) {
+			if id == 0 || (vc != nil && vc.Id == id) {
 				cnt++
 				if start--; start < 0 {
 					if length--; length >= 0 {
@@ -421,7 +444,12 @@ func (s *DbUtils) VerifySecretPassword(password string, excludeID int) bool {
 	unique := true
 	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Id != excludeID && (v.Mode == "secret" || v.Mode == "p2p") && v.Password == password {
+		v.RLock()
+		vid := v.Id
+		vmode := v.Mode
+		vpwd := v.Password
+		v.RUnlock()
+		if vid != excludeID && (vmode == "secret" || vmode == "p2p") && vpwd == password {
 			unique = false
 			return false
 		}

@@ -3,9 +3,9 @@ package controllers
 import (
 	"encoding/hex"
 	"net/http"
-	"sync"
 	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	beego "github.com/beego/beego/v2/server/web"
 )
@@ -16,32 +16,10 @@ const (
 	maxTrackedAuthKeyIPs = 10000
 )
 
-var (
-	authKeyRateMu  sync.Mutex
-	authKeyRateMap = make(map[string]*record)
-)
+var authKeyLimiter = common.NewIPRateLimiter(maxAuthKeyReqPerMin, time.Minute, maxTrackedAuthKeyIPs)
 
 func allowAuthKeyRequest(ip string, now time.Time) bool {
-	authKeyRateMu.Lock()
-	defer authKeyRateMu.Unlock()
-	for k, v := range authKeyRateMap {
-		if now.Sub(v.lastLoginTime) >= time.Minute {
-			delete(authKeyRateMap, k)
-		}
-	}
-	if rec, ok := authKeyRateMap[ip]; ok {
-		if rec.hasLoginFailTimes >= maxAuthKeyReqPerMin {
-			return false
-		}
-		rec.hasLoginFailTimes++
-		rec.lastLoginTime = now
-		return true
-	}
-	if len(authKeyRateMap) >= maxTrackedAuthKeyIPs {
-		return false
-	}
-	authKeyRateMap[ip] = &record{hasLoginFailTimes: 1, lastLoginTime: now}
-	return true
+	return authKeyLimiter.Allow(ip, now)
 }
 
 type AuthController struct {

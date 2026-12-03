@@ -3,10 +3,12 @@ package controllers
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -20,12 +22,27 @@ import (
 const (
 	hmacReplayTTL       = 60 * time.Second
 	maxHmacReplayNonces = 10000
+	maxAPIAuthFailsMin  = 20
 )
 
 var (
-	hmacReplayMu     sync.Mutex
-	hmacReplayNonces = make(map[string]time.Time)
+	hmacReplayMu      sync.Mutex
+	hmacReplayNonces  = make(map[string]time.Time)
+	adminSessionEpoch atomic.Uint64
+	apiAuthLimiter    = common.NewIPRateLimiter(maxAPIAuthFailsMin, time.Minute, 10000)
 )
+
+func init() {
+	adminSessionEpoch.Store(1)
+}
+
+func currentAdminSessionEpoch() uint64 {
+	return adminSessionEpoch.Load()
+}
+
+func bumpAdminSessionEpoch() {
+	adminSessionEpoch.Add(1)
+}
 
 func consumeHMACNonce(nonce string, now time.Time) bool {
 	hmacReplayMu.Lock()
@@ -197,6 +214,76 @@ func IsSafeRedirectHost(host string) bool {
 	return true
 }
 
+// IsAllowedRedirectHost validates that Host is syntactically safe and, when an explicit
+// web_allowed_hosts or customized web_host is configured, matches an authorized host.
+func IsAllowedRedirectHost(host string) bool {
+	if !IsSafeRedirectHost(host) {
+		return false
+	}
+	hostname := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostname = h
+	}
+	hostname = strings.Trim(strings.TrimSpace(hostname), "[]")
+	if hostname == "" {
+		return false
+	}
+	if strings.EqualFold(hostname, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(hostname); ip != nil && ip.IsLoopback() {
+		return true
+	}
+
+	allowedRaw := strings.TrimSpace(beego.AppConfig.DefaultString("web_allowed_hosts", ""))
+	if allowedRaw != "" {
+		for _, entry := range strings.Split(allowedRaw, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if h, _, err := net.SplitHostPort(entry); err == nil {
+				entry = h
+			}
+			entry = strings.Trim(entry, "[]")
+			if strings.EqualFold(hostname, entry) {
+				return true
+			}
+		}
+		return false
+	}
+
+	webHost := strings.TrimSpace(beego.AppConfig.DefaultString("web_host", ""))
+	if webHost != "" && !strings.EqualFold(webHost, "a.o.com") {
+		if h, _, err := net.SplitHostPort(webHost); err == nil {
+			webHost = h
+		}
+		webHost = strings.Trim(webHost, "[]")
+		if strings.EqualFold(hostname, webHost) {
+			return true
+		}
+		// Still permit direct IP access (e.g. https://<server-ip>:8080)
+		if net.ParseIP(hostname) != nil {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+// IsLoopbackHealthProbe reports whether r is a plain local healthcheck to /healthz.
+func IsLoopbackHealthProbe(r *http.Request) bool {
+	if r == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		return false
+	}
+	base := strings.TrimSuffix(beego.AppConfig.DefaultString("web_base_url", ""), "/")
+	if r.URL.Path != "/healthz" && (base == "" || r.URL.Path != base+"/healthz") {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(clientRemoteIP(r.RemoteAddr), "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
 func rejectInsecureHTTP(c *beego.Controller) {
 	c.Ctx.Output.SetStatus(http.StatusUpgradeRequired)
 	c.Ctx.Output.Header("Cache-Control", "no-store")
@@ -228,7 +315,8 @@ func (s *BaseController) Prepare() {
 	// Web API verification:
 	// Preferred: HMAC-SHA256 headers (X-NPS-Signature + X-NPS-Timestamp)
 	// Legacy compatible: auth_key=md5(config_auth_key+timestamp) & timestamp (within +-20s)
-	nowUnix := time.Now().Unix()
+	nowTime := time.Now()
+	nowUnix := nowTime.Unix()
 	md5Key := s.GetString("auth_key")
 	timestamp := s.getIntNoErr("timestamp")
 	configKey := beego.AppConfig.DefaultString("auth_key", "")
@@ -236,12 +324,25 @@ func (s *BaseController) Prepare() {
 	hmacTs := s.Ctx.Input.Header("X-NPS-Timestamp")
 	hmacNonce := s.Ctx.Input.Header("X-NPS-Nonce")
 	hmacBodyHash := s.Ctx.Input.Header("X-NPS-Body-SHA256")
+	hasAPICreds := md5Key != "" || hmacSig != "" || hmacTs != ""
+	clientIP := resolveClientIP(s.Ctx.Request)
+	if hasAPICreds && apiAuthLimiter.IsBlocked(clientIP, nowTime) {
+		s.Ctx.Output.SetStatus(http.StatusTooManyRequests)
+		s.Data["json"] = map[string]interface{}{"status": 0, "msg": "too many invalid API auth attempts"}
+		_ = s.ServeJSON()
+		s.StopRun()
+		return
+	}
 	if isValidHMACAPIAuth(hmacSig, hmacTs, hmacNonce, hmacBodyHash, s.Ctx.Input.RequestBody, s.Ctx.Request.Method, s.Ctx.Request.URL.Path, configKey, nowUnix) ||
 		isValidAPIAuth(md5Key, timestamp, configKey, nowUnix) {
+		apiAuthLimiter.Clear(clientIP)
 		s.apiAuthed = true
 		s.isAdminUser = true
 		s.Data["isAdmin"] = true
 	} else {
+		if hasAPICreds {
+			apiAuthLimiter.RecordFailure(clientIP, nowTime)
+		}
 		if s.GetSession("auth") != true {
 			s.abortUnauthorized()
 			return
@@ -251,6 +352,14 @@ func (s *BaseController) Prepare() {
 			safeDestroySession(&s.Controller)
 			s.abortUnauthorized()
 			return
+		}
+		if isAdmin {
+			epoch, ok := s.GetSession("adminEpoch").(uint64)
+			if !ok || epoch != currentAdminSessionEpoch() {
+				safeDestroySession(&s.Controller)
+				s.abortUnauthorized()
+				return
+			}
 		}
 		s.isAdminUser = isAdmin
 

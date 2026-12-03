@@ -217,10 +217,16 @@ func (s *ClientController) Edit() {
 		s.ajaxErr("client ID not found")
 		return
 	}
-	webUserName, errMsg := validateWebUsername(s.GetString("web_username"), c.Id)
-	if errMsg != "" {
-		s.ajaxErr(errMsg)
-		return
+	allowChangeUser, err := beego.AppConfig.Bool("allow_user_change_username")
+	canChangeUser := s.isAdmin() || (err == nil && allowChangeUser)
+	var webUserName string
+	if canChangeUser {
+		var errMsg string
+		webUserName, errMsg = validateWebUsername(s.GetString("web_username"), c.Id)
+		if errMsg != "" {
+			s.ajaxErr(errMsg)
+			return
+		}
 	}
 	newPass := s.GetString("web_password")
 	if len(newPass) > 72 {
@@ -244,10 +250,10 @@ func (s *ClientController) Edit() {
 			return
 		}
 	}
-	allowChangeUser, err := beego.AppConfig.Bool("allow_user_change_username")
-	canChangeUser := s.isAdmin() || (err == nil && allowChangeUser)
 
+	var oldRate *rate.Rate
 	c.Lock()
+	oldRateLimit := c.RateLimit
 	if s.isAdmin() {
 		if newVkey != "" {
 			c.VerifyKey = newVkey
@@ -255,7 +261,7 @@ func (s *ClientController) Edit() {
 		if c.Flow == nil {
 			c.Flow = &file.Flow{}
 		}
-		c.Flow.FlowLimit = int64(nonNegative(s.getIntNoErr("flow_limit")))
+		c.Flow.SetLimit(int64(nonNegative(s.getIntNoErr("flow_limit"))))
 		c.RateLimit = file.ClampRateLimit(s.getIntNoErr("rate_limit"))
 		c.MaxConn = nonNegative(s.getIntNoErr("max_conn"))
 		c.MaxTunnelNum = nonNegative(s.getIntNoErr("max_tunnel"))
@@ -275,15 +281,17 @@ func (s *ClientController) Edit() {
 	if hashedPass != "" {
 		c.WebPassword = hashedPass
 	}
-	oldRate := c.Rate
-	var newRate *rate.Rate
-	if c.RateLimit > 0 {
-		newRate = rate.NewRate(int64(c.RateLimit) * 1024)
-	} else {
-		newRate = rate.NewRate(int64(2 << 23))
+	if c.Rate == nil || c.RateLimit != oldRateLimit {
+		oldRate = c.Rate
+		var newRate *rate.Rate
+		if c.RateLimit > 0 {
+			newRate = rate.NewRate(int64(c.RateLimit) * 1024)
+		} else {
+			newRate = rate.NewRate(int64(2 << 23))
+		}
+		newRate.Start()
+		c.Rate = newRate
 	}
-	newRate.Start()
-	c.Rate = newRate
 	c.Unlock()
 	if oldRate != nil {
 		oldRate.Stop()

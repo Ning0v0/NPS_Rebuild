@@ -80,8 +80,9 @@ type Bridge struct {
 	listenerMu     sync.Mutex
 	listener       net.Listener
 	clientOpMu     sync.Mutex
-	authFailMu     sync.Mutex
-	authFails      map[string]*authFailRecord
+	limiterOnce    sync.Once
+	vkeyLimiter    *common.IPRateLimiter
+	secretLimiter  *common.IPRateLimiter
 }
 
 const (
@@ -90,65 +91,43 @@ const (
 	bridgeMaxTrackedFailIPs = 10000
 )
 
-type authFailRecord struct {
-	count    int
-	lastFail time.Time
+func (s *Bridge) ensureLimiters() {
+	s.limiterOnce.Do(func() {
+		s.vkeyLimiter = common.NewIPRateLimiter(bridgeMaxAuthFails, bridgeAuthFailWindow, bridgeMaxTrackedFailIPs)
+		s.secretLimiter = common.NewIPRateLimiter(bridgeMaxAuthFails, bridgeAuthFailWindow, bridgeMaxTrackedFailIPs)
+	})
 }
 
 func (s *Bridge) isBridgeIPBlocked(remoteAddr string) bool {
+	s.ensureLimiters()
 	ip := common.GetIpByAddr(remoteAddr)
 	now := time.Now()
-	s.authFailMu.Lock()
-	defer s.authFailMu.Unlock()
-	if s.authFails == nil {
-		return false
-	}
-	rec, ok := s.authFails[ip]
-	if !ok {
-		return false
-	}
-	if now.Sub(rec.lastFail) >= bridgeAuthFailWindow {
-		delete(s.authFails, ip)
-		return false
-	}
-	return rec.count >= bridgeMaxAuthFails
+	return s.vkeyLimiter.IsBlocked(ip, now) || s.secretLimiter.IsBlocked(ip, now)
 }
 
 func (s *Bridge) recordBridgeAuthFail(remoteAddr string) {
-	ip := common.GetIpByAddr(remoteAddr)
-	now := time.Now()
-	s.authFailMu.Lock()
-	defer s.authFailMu.Unlock()
-	if s.authFails == nil {
-		s.authFails = make(map[string]*authFailRecord)
-	}
-	if len(s.authFails) >= bridgeMaxTrackedFailIPs {
-		for k, v := range s.authFails {
-			if now.Sub(v.lastFail) >= bridgeAuthFailWindow {
-				delete(s.authFails, k)
-			}
-		}
-		if len(s.authFails) >= bridgeMaxTrackedFailIPs {
-			return
-		}
-	}
-	if rec, ok := s.authFails[ip]; ok {
-		if now.Sub(rec.lastFail) >= bridgeAuthFailWindow {
-			rec.count = 1
-		} else {
-			rec.count++
-		}
-		rec.lastFail = now
-	} else {
-		s.authFails[ip] = &authFailRecord{count: 1, lastFail: now}
-	}
+	s.ensureLimiters()
+	s.vkeyLimiter.RecordFailure(common.GetIpByAddr(remoteAddr), time.Now())
 }
 
 func (s *Bridge) clearBridgeAuthFail(remoteAddr string) {
-	ip := common.GetIpByAddr(remoteAddr)
-	s.authFailMu.Lock()
-	delete(s.authFails, ip)
-	s.authFailMu.Unlock()
+	s.ensureLimiters()
+	s.vkeyLimiter.Clear(common.GetIpByAddr(remoteAddr))
+}
+
+func (s *Bridge) isSecretIPBlocked(remoteAddr string) bool {
+	s.ensureLimiters()
+	return s.secretLimiter.IsBlocked(common.GetIpByAddr(remoteAddr), time.Now())
+}
+
+func (s *Bridge) recordSecretAuthFail(remoteAddr string) {
+	s.ensureLimiters()
+	s.secretLimiter.RecordFailure(common.GetIpByAddr(remoteAddr), time.Now())
+}
+
+func (s *Bridge) clearSecretAuthFail(remoteAddr string) {
+	s.ensureLimiters()
+	s.secretLimiter.Clear(common.GetIpByAddr(remoteAddr))
 }
 
 func NewTunnel(tunnelPort int, tunnelType string, ipVerify bool, runList *sync.Map, disconnectTime int) *Bridge {
@@ -456,13 +435,28 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		go s.register(c)
 		return
 	case common.WORK_SECRET:
+		if s.isSecretIPBlocked(c.Conn.RemoteAddr().String()) {
+			_ = c.Close()
+			return
+		}
 		if b, err := c.GetShortContent(32); err == nil {
 			t := file.GetDb().GetTaskByMd5Password(string(b))
-			if t == nil || t.Client == nil || !t.Status || t.Mode != "secret" {
-				s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
+			var taskClient *file.Client
+			var taskStatus bool
+			var taskMode string
+			if t != nil {
+				t.RLock()
+				taskClient = t.Client
+				taskStatus = t.Status
+				taskMode = t.Mode
+				t.RUnlock()
+			}
+			if t == nil || taskClient == nil || !taskStatus || taskMode != "secret" {
+				s.recordSecretAuthFail(c.Conn.RemoteAddr().String())
 				_ = c.Close()
 				return
 			}
+			s.clearSecretAuthFail(c.Conn.RemoteAddr().String())
 			c.SetAlive(s.tunnelType)
 			select {
 			case s.SecretChan <- conn.NewSecret(string(b), c):
@@ -497,29 +491,46 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		}
 	case common.WORK_P2P:
 		defer c.Close()
+		if s.isSecretIPBlocked(c.Conn.RemoteAddr().String()) {
+			return
+		}
 		if b, err := c.GetShortContent(32); err != nil {
 			logs.Error("p2p error,", err.Error())
-		} else if t := file.GetDb().GetTaskByMd5Password(string(b)); t == nil || t.Client == nil || !t.Status || t.Mode != "p2p" {
-			s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
-			logs.Error("p2p error, failed to match the key successfully")
 		} else {
-			if v, ok := s.Client.Load(t.Client.Id); !ok {
-				return
+			t := file.GetDb().GetTaskByMd5Password(string(b))
+			var taskClient *file.Client
+			var taskStatus bool
+			var taskMode string
+			if t != nil {
+				t.RLock()
+				taskClient = t.Client
+				taskStatus = t.Status
+				taskMode = t.Mode
+				t.RUnlock()
+			}
+			if t == nil || taskClient == nil || !taskStatus || taskMode != "p2p" {
+				s.recordSecretAuthFail(c.Conn.RemoteAddr().String())
+				logs.Error("p2p error, failed to match the key successfully")
 			} else {
-				cl := v.(*Client)
-				cl.mu.Lock()
-				sig := cl.signal
-				cl.mu.Unlock()
-				if sig == nil {
+				s.clearSecretAuthFail(c.Conn.RemoteAddr().String())
+				if v, ok := s.Client.Load(taskClient.Id); !ok {
 					return
+				} else {
+					cl := v.(*Client)
+					cl.mu.Lock()
+					sig := cl.signal
+					cl.mu.Unlock()
+					if sig == nil {
+						return
+					}
+					svrAddr := net.JoinHostPort(beego.AppConfig.DefaultString("p2p_ip", ""), beego.AppConfig.DefaultString("p2p_port", ""))
+					cl.sigWriteMu.Lock()
+					_, _ = sig.Write([]byte(common.NEW_UDP_CONN))
+					_ = sig.WriteLenContent([]byte(svrAddr))
+					_ = sig.WriteLenContent(b)
+					cl.sigWriteMu.Unlock()
+					_ = c.WriteLenContent([]byte(svrAddr))
 				}
-				svrAddr := net.JoinHostPort(beego.AppConfig.DefaultString("p2p_ip", ""), beego.AppConfig.DefaultString("p2p_port", ""))
-				cl.sigWriteMu.Lock()
-				_, _ = sig.Write([]byte(common.NEW_UDP_CONN))
-				_ = sig.WriteLenContent([]byte(svrAddr))
-				_ = sig.WriteLenContent(b)
-				cl.sigWriteMu.Unlock()
-				_ = c.WriteLenContent([]byte(svrAddr))
 			}
 		}
 		return
@@ -857,7 +868,8 @@ loop:
 				break loop
 			}
 			for i := 0; i < len(ports); i++ {
-				if client.MaxTunnelNum != 0 && client.GetTunnelNum() >= client.MaxTunnelNum {
+				maxTun := client.GetMaxTunnelNum()
+				if maxTun != 0 && client.GetTunnelNum() >= maxTun {
 					fail = true
 					_ = c.WriteAddFail()
 					break loop
@@ -897,7 +909,7 @@ loop:
 						_ = c.WriteAddFail()
 						break loop
 					}
-					if err := file.GetDb().NewTask(tl); err != nil {
+					if err := file.GetDb().NewTaskWithQuota(tl); err != nil {
 						logs.Notice("Add task error ", err.Error())
 						fail = true
 						_ = c.WriteAddFail()

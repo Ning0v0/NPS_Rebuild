@@ -11,6 +11,10 @@ import (
 
 func enforceHTTPSAndSecurityHeaders(ctx *beecontext.Context) {
 	if !controllers.IsRequestHTTPS(ctx.Request) {
+		if controllers.IsLoopbackHealthProbe(ctx.Request) {
+			ctx.Output.Header("X-Content-Type-Options", "nosniff")
+			return
+		}
 		openSSLSetting := strings.ToLower(strings.TrimSpace(beego.AppConfig.DefaultString("web_open_ssl", "")))
 		trustedProxies := strings.TrimSpace(beego.AppConfig.DefaultString("trusted_proxies", ""))
 		reverseProxyMode := openSSLSetting == "false" && trustedProxies != ""
@@ -18,9 +22,9 @@ func enforceHTTPSAndSecurityHeaders(ctx *beecontext.Context) {
 		method := ctx.Request.Method
 		isReadMethod := method == http.MethodGet || method == http.MethodHead
 		isXHR := strings.EqualFold(ctx.Input.Header("X-Requested-With"), "XMLHttpRequest")
-		if !reverseProxyMode && isReadMethod && !isXHR && controllers.IsSafeRedirectHost(ctx.Request.Host) {
+		if !reverseProxyMode && isReadMethod && !isXHR && controllers.IsAllowedRedirectHost(ctx.Request.Host) {
 			target := "https://" + ctx.Request.Host + ctx.Request.URL.RequestURI()
-			ctx.Redirect(http.StatusPermanentRedirect, target)
+			ctx.Redirect(http.StatusTemporaryRedirect, target)
 			return
 		}
 		ctx.Output.SetStatus(http.StatusUpgradeRequired)

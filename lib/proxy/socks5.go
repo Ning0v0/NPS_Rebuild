@@ -13,6 +13,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
 	"github.com/beego/beego/v2/core/logs"
 )
 
@@ -220,11 +221,12 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 
 	// UDP5 frames are carried over raw mux.conn without nested TLS/Snappy wrapping on client/server.
 	link := conn.NewLink("udp5", "", false, false, c.RemoteAddr().String(), false)
-	target, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
+	rawTarget, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
 	if err != nil {
 		logs.Warn("get connection from client id %d error %s", s.Task.Client.Id, err.Error())
 		return
 	}
+	target := rate.NewRateConn(rawTarget, s.Task.Client.GetRate())
 	defer target.Close()
 
 	var clientAddrMu sync.Mutex
@@ -330,7 +332,13 @@ func (s *Sock5ModeServer) HandleConn(c net.Conn) {
 		_ = c.Close()
 		return
 	}
-	needAuth := (s.Task.Client != nil && s.Task.Client.Cnf != nil && s.Task.Client.Cnf.U != "" && s.Task.Client.Cnf.P != "") || (s.Task.MultiAccount != nil && len(s.Task.MultiAccount.AccountMap) > 0)
+	var clientHasCreds bool
+	if s.Task.Client != nil {
+		s.Task.Client.RLock()
+		clientHasCreds = s.Task.Client.Cnf != nil && s.Task.Client.Cnf.U != "" && s.Task.Client.Cnf.P != ""
+		s.Task.Client.RUnlock()
+	}
+	needAuth := clientHasCreds || (s.Task.MultiAccount != nil && len(s.Task.MultiAccount.AccountMap) > 0)
 	requiredMethod := byte(0)
 	if needAuth {
 		requiredMethod = UserPassAuth
@@ -399,9 +407,13 @@ func (s *Sock5ModeServer) Auth(c net.Conn) error {
 			_, _ = c.Write([]byte{userAuthVersion, authFailure})
 			return errors.New("auth failed")
 		}
-	} else if s.Task.Client != nil && s.Task.Client.Cnf != nil {
-		U = s.Task.Client.Cnf.U
-		P = s.Task.Client.Cnf.P
+	} else if s.Task.Client != nil {
+		s.Task.Client.RLock()
+		if s.Task.Client.Cnf != nil {
+			U = s.Task.Client.Cnf.U
+			P = s.Task.Client.Cnf.P
+		}
+		s.Task.Client.RUnlock()
 	}
 
 	if crypt.ConstantTimeEqual(string(user), U) && crypt.ConstantTimeEqual(string(pass), P) {

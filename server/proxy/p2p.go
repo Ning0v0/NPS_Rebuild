@@ -15,7 +15,14 @@ const (
 	maxP2PEntries        = 1024
 	maxP2PVisitorWaiters = 256
 	p2pEntryTTL          = 30 * time.Second
+	p2pPacketQueue       = 1024
+	p2pPacketWorkers     = 64
 )
+
+type p2pPacket struct {
+	addr *net.UDPAddr
+	msg  string
+}
 
 type P2PServer struct {
 	BaseServer
@@ -60,6 +67,21 @@ func (s *P2PServer) Start() error {
 	}
 	s.listener = l
 	s.listenerMu.Unlock()
+
+	pktCh := make(chan p2pPacket, p2pPacketQueue)
+	for i := 0; i < p2pPacketWorkers; i++ {
+		go func() {
+			for {
+				select {
+				case <-s.stopCh:
+					return
+				case pkt := <-pktCh:
+					s.handleP2P(pkt.addr, pkt.msg)
+				}
+			}
+		}()
+	}
+
 	for {
 		buf := common.BufPoolUdp.Get().([]byte)
 		n, addr, err := l.ReadFromUDP(buf)
@@ -72,7 +94,10 @@ func (s *P2PServer) Start() error {
 		}
 		msg := string(buf[:n])
 		common.BufPoolUdp.Put(buf)
-		go s.handleP2P(addr, msg)
+		select {
+		case pktCh <- p2pPacket{addr: addr, msg: msg}:
+		default:
+		}
 	}
 	return nil
 }

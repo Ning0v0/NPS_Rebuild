@@ -1,6 +1,7 @@
 package pmux
 
 import (
+	"crypto/tls"
 	"net"
 	"testing"
 	"time"
@@ -123,5 +124,72 @@ func TestPortListenerCloseUnblocksAcceptAndNilListenerNoPanic(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("PortListener.Accept did not unblock after PortListener.Close")
+	}
+}
+
+func TestPortMuxRoutesTLSBySNIToManagerOrHttps(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ephemeral port: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	pMux := NewPortMux(port, "admin.example.com")
+	defer pMux.Close()
+
+	mgrCh := make(chan net.Conn, 1)
+	httpsCh := make(chan net.Conn, 1)
+	go func() {
+		if c, err := pMux.GetManagerListener().Accept(); err == nil {
+			mgrCh <- c
+		}
+	}()
+	go func() {
+		if c, err := pMux.GetHttpsListener().Accept(); err == nil {
+			httpsCh <- c
+		}
+	}()
+
+	// 1. TLS ClientHello with SNI == managerHost routes to managerConn
+	cliMgr, err := net.DialTimeout("tcp", pMux.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial pmux: %v", err)
+	}
+	defer cliMgr.Close()
+	go func() {
+		tc := tls.Client(cliMgr, &tls.Config{ServerName: "ADMIN.EXAMPLE.COM", InsecureSkipVerify: true})
+		_ = tc.Handshake()
+	}()
+	select {
+	case mc := <-mgrCh:
+		buf := make([]byte, 5)
+		if _, err := mc.Read(buf); err != nil || buf[0] != 0x16 {
+			t.Fatalf("expected replayed TLS ClientHello on managerConn, got %x (%v)", buf, err)
+		}
+		_ = mc.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("TLS connection for managerHost SNI was not routed to manager listener")
+	}
+
+	// 2. TLS ClientHello with another SNI routes to httpsConn
+	cliApp, err := net.DialTimeout("tcp", pMux.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial pmux app: %v", err)
+	}
+	defer cliApp.Close()
+	go func() {
+		tc := tls.Client(cliApp, &tls.Config{ServerName: "app.example.com", InsecureSkipVerify: true})
+		_ = tc.Handshake()
+	}()
+	select {
+	case hc := <-httpsCh:
+		buf := make([]byte, 5)
+		if _, err := hc.Read(buf); err != nil || buf[0] != 0x16 {
+			t.Fatalf("expected replayed TLS ClientHello on httpsConn, got %x (%v)", buf, err)
+		}
+		_ = hc.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("TLS connection for app SNI was not routed to https listener")
 	}
 }

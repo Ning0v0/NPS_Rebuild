@@ -486,6 +486,26 @@ func TestBridgeRejectsPubClientDataChannelsAndUnknownFlagsCloseConn(t *testing.T
 	if !b.isBridgeIPBlocked("pipe:0") {
 		t.Fatal("expected repeated invalid WORK_SECRET attempts to throttle source IP")
 	}
+
+	// 4. Valid vKey authentication in cliProcess must NOT reset secret/p2p brute-force counter (H1)
+	b.clearBridgeAuthFail("pipe:0") // vkey limiter clear does NOT clear secret limiter
+	if !b.isBridgeIPBlocked("pipe:0") {
+		t.Fatal("CRITICAL: valid vKey clearBridgeAuthFail reset secret/p2p brute-force throttling!")
+	}
+	sCli, cCli := net.Pipe()
+	doneCli := make(chan struct{})
+	go func() {
+		b.cliProcess(conn.NewConn(sCli))
+		close(doneCli)
+	}()
+	// Even before reading header, cliProcess must block throttled IP immediately
+	_ = cCli.SetReadDeadline(time.Now().Add(time.Second))
+	flagBuf := make([]byte, 4)
+	if _, err := io.ReadFull(cCli, flagBuf); err != nil || string(flagBuf) != common.VERIFY_EER {
+		t.Fatalf("expected immediate VERIFY_EER for IP throttled by secret failures, got %q (%v)", string(flagBuf), err)
+	}
+	_ = cCli.Close()
+	<-doneCli
 }
 
 func TestBridgeReconnectSignalRaceP2PThrottleAndSecretConfigPorts(t *testing.T) {

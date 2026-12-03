@@ -86,8 +86,12 @@ func InitFromCsv() {
 		_ = file.GetDb().NewClient(c)
 	}
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		if value.(*file.Tunnel).Status {
-			_ = AddTask(value.(*file.Tunnel))
+		t := value.(*file.Tunnel)
+		t.RLock()
+		active := t.Status
+		t.RUnlock()
+		if active {
+			_ = AddTask(t)
 		}
 		return true
 	})
@@ -118,24 +122,34 @@ func DealBridgeTask() {
 			}
 		case s := <-Bridge.SecretChan:
 			logs.Trace("New secret connection, addr", s.Conn.Conn.RemoteAddr())
-			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil && t.Client != nil && t.Target != nil {
-				if t.Status {
-					targetAddr, err := t.Target.GetRandomTarget()
+			if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil {
+				t.RLock()
+				tClient := t.Client
+				tTarget := t.Target
+				tStatus := t.Status
+				tID := t.Id
+				tFlow := t.Flow
+				t.RUnlock()
+				if tClient != nil && tTarget != nil && tStatus {
+					targetAddr, err := tTarget.GetRandomTarget()
 					if err != nil {
-						logs.Warn("secret task id %d target error: %v", t.Id, err)
+						logs.Warn("secret task id %d target error: %v", tID, err)
 						_ = s.Conn.Close()
 						continue
 					}
 					bs := proxy.NewBaseServer(Bridge, t)
-					if err := bs.CheckFlowAndConnNum(t.Client); err != nil {
-						logs.Warn("client id %d, task id %d, error %s, when secret connection", t.Client.Id, t.Id, err.Error())
+					if err := bs.CheckFlowAndConnNum(tClient); err != nil {
+						logs.Warn("client id %d, task id %d, error %s, when secret connection", tClient.Id, tID, err.Error())
 						_ = s.Conn.Close()
 						continue
 					}
-					go func(task *file.Tunnel, base *proxy.BaseServer, sc *conn.Conn, dst string) {
-						defer task.Client.AddConn()
-						_ = base.DealClient(sc, task.Client, dst, nil, common.CONN_TCP, nil, task.Flow, task.Target.LocalProxy)
-					}(t, bs, s.Conn, targetAddr)
+					tTarget.RLock()
+					localProxy := tTarget.LocalProxy
+					tTarget.RUnlock()
+					go func(cli *file.Client, base *proxy.BaseServer, sc *conn.Conn, dst string, fl *file.Flow, lp bool) {
+						defer cli.AddConn()
+						_ = base.DealClient(sc, cli, dst, nil, common.CONN_TCP, nil, fl, lp)
+					}(tClient, bs, s.Conn, targetAddr, tFlow, localProxy)
 				} else {
 					_ = s.Conn.Close()
 					logs.Trace("This key %s cannot be processed,status is close", s.Password)
@@ -280,19 +294,26 @@ func AddTask(t *file.Tunnel) error {
 		})
 	}
 	if svr := NewMode(Bridge, t); svr != nil {
-		logs.Info("tunnel task %s start mode：%s port %d", t.Remark, t.Mode, t.Port)
-		RunList.Store(t.Id, svr)
-		go func() {
+		t.RLock()
+		tMode := t.Mode
+		tPort := t.Port
+		tRemark := t.Remark
+		tID := t.Id
+		tCli := t.Client
+		t.RUnlock()
+		logs.Info("tunnel task %s start mode：%s port %d", tRemark, tMode, tPort)
+		RunList.Store(tID, svr)
+		go func(id int, cli *file.Client) {
 			if err := svr.Start(); err != nil {
-				if t.Client != nil {
-					logs.Error("clientId %d taskId %d start error %s", t.Client.Id, t.Id, err)
+				if cli != nil {
+					logs.Error("clientId %d taskId %d start error %s", cli.Id, id, err)
 				} else {
-					logs.Error("taskId %d start error %s", t.Id, err)
+					logs.Error("taskId %d start error %s", id, err)
 				}
-				RunList.Delete(t.Id)
+				RunList.Delete(id)
 				return
 			}
-		}()
+		}(tID, tCli)
 	} else {
 		return errors.New("the mode is not correct")
 	}
@@ -400,8 +421,12 @@ func dealClientData() {
 		var totalIn, totalOut int64
 		file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 			h := value.(*file.Host)
-			if h.Client != nil && h.Client.Id == v.Id && h.Flow != nil {
-				in, out := h.Flow.Snapshot()
+			h.RLock()
+			hc := h.Client
+			hf := h.Flow
+			h.RUnlock()
+			if hc != nil && hc.Id == v.Id && hf != nil {
+				in, out := hf.Snapshot()
 				totalIn += in
 				totalOut += out
 			}
@@ -409,8 +434,12 @@ func dealClientData() {
 		})
 		file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 			t := value.(*file.Tunnel)
-			if t.Client != nil && t.Client.Id == v.Id && t.Flow != nil {
-				in, out := t.Flow.Snapshot()
+			t.RLock()
+			tc := t.Client
+			tf := t.Flow
+			t.RUnlock()
+			if tc != nil && tc.Id == v.Id && tf != nil {
+				in, out := tf.Snapshot()
 				totalIn += in
 				totalOut += out
 			}
@@ -528,17 +557,19 @@ func GetDashboardData() map[string]interface{} {
 	var in, out int64
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*file.Client)
-		if !v.NoDisplay {
+		v.RLock()
+		noDisplay := v.NoDisplay
+		connected := v.IsConnect
+		vFlow := v.Flow
+		v.RUnlock()
+		if !noDisplay {
 			clientTotal++
 		}
-		v.RLock()
-		connected := v.IsConnect
-		v.RUnlock()
 		if connected {
 			c++
 		}
-		if v.Flow != nil {
-			cin, cout := v.Flow.Snapshot()
+		if vFlow != nil {
+			cin, cout := vFlow.Snapshot()
 			in += cin
 			out += cout
 		}
@@ -550,7 +581,11 @@ func GetDashboardData() map[string]interface{} {
 	data["exportFlowCount"] = out
 	var tcp, udp, secret, socks5, p2p, http int
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		switch value.(*file.Tunnel).Mode {
+		t := value.(*file.Tunnel)
+		t.RLock()
+		mode := t.Mode
+		t.RUnlock()
+		switch mode {
 		case "tcp":
 			tcp++
 		case "socks5":
@@ -679,10 +714,14 @@ func GetUserDashboardData(clientID int) map[string]interface{} {
 	var hostCount, tcp, udp, secret, socks5, p2p, httpCnt int
 	file.GetDb().JsonDb.Hosts.Range(func(_, value interface{}) bool {
 		h := value.(*file.Host)
-		if h.Client != nil && h.Client.Id == clientID {
+		h.RLock()
+		hc := h.Client
+		hf := h.Flow
+		h.RUnlock()
+		if hc != nil && hc.Id == clientID {
 			hostCount++
-			if h.Flow != nil {
-				hin, hout := h.Flow.Snapshot()
+			if hf != nil {
+				hin, hout := hf.Snapshot()
 				in += hin
 				out += hout
 			}
@@ -691,15 +730,20 @@ func GetUserDashboardData(clientID int) map[string]interface{} {
 	})
 	file.GetDb().JsonDb.Tasks.Range(func(_, value interface{}) bool {
 		t := value.(*file.Tunnel)
-		if t.Client == nil || t.Client.Id != clientID {
+		t.RLock()
+		tc := t.Client
+		tf := t.Flow
+		tMode := t.Mode
+		t.RUnlock()
+		if tc == nil || tc.Id != clientID {
 			return true
 		}
-		if t.Flow != nil {
-			tin, tout := t.Flow.Snapshot()
+		if tf != nil {
+			tin, tout := tf.Snapshot()
 			in += tin
 			out += tout
 		}
-		switch t.Mode {
+		switch tMode {
 		case "tcp":
 			tcp++
 		case "socks5":

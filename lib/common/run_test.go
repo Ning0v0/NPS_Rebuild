@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUpdateConfigKeyPreservesCommentsAndDeduplicates(t *testing.T) {
@@ -37,5 +38,23 @@ func TestUpdateConfigKeyPreservesCommentsAndDeduplicates(t *testing.T) {
 	}
 	if err := UpdateConfigKey(cfgPath, "web_password", "bad\nline"); err == nil {
 		t.Fatal("expected newline in config value to be rejected")
+	}
+}
+
+func TestIPRateLimiterBoundedLRUEviction(t *testing.T) {
+	lim := NewIPRateLimiter(3, time.Minute, 2)
+	now := time.Now()
+
+	lim.RecordFailure("1.1.1.1", now)
+	lim.RecordFailure("2.2.2.2", now.Add(time.Second))
+	// Adding a 3rd distinct IP when maxTracked=2 must evict oldest (1.1.1.1), NOT fail-open or fail-closed
+	lim.RecordFailure("3.3.3.3", now.Add(2*time.Second))
+	lim.RecordFailure("3.3.3.3", now.Add(3*time.Second))
+	lim.RecordFailure("3.3.3.3", now.Add(4*time.Second))
+	if !lim.IsBlocked("3.3.3.3", now.Add(5*time.Second)) {
+		t.Fatal("expected 3.3.3.3 to be blocked even after map reached maxTracked")
+	}
+	if !lim.Allow("4.4.4.4", now.Add(6*time.Second)) {
+		t.Fatal("expected fresh IP 4.4.4.4 to be allowed instead of failing closed")
 	}
 }

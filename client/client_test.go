@@ -223,3 +223,34 @@ func TestHealthSchedulerSubsecondTimestampUdpAddrEqualAndLocalIP(t *testing.T) {
 	}
 	t.Fatal("timed out waiting for StartLocalServer to bind listener")
 }
+
+func TestP2PSessionIsolationPerLocalServer(t *testing.T) {
+	s1 := newP2PSession()
+	s2 := newP2PSession()
+
+	c1a, c1b := net.Pipe()
+	c2a, c2b := net.Pipe()
+	defer c1a.Close()
+	defer c1b.Close()
+	defer c2a.Close()
+	defer c2b.Close()
+
+	s1.mu.Lock()
+	s1.udpConn = c1a
+	s1.udpConnStatus = true
+	s1.mu.Unlock()
+
+	s2.mu.Lock()
+	s2.udpConn = c2a
+	s2.udpConnStatus = true
+	s2.mu.Unlock()
+
+	s1.close()
+	s2.mu.RLock()
+	s2Connected := s2.udpConnStatus && s2.udpConn == c2a
+	s2.mu.RUnlock()
+	if !s2Connected {
+		t.Fatal("closing p2pSession s1 affected independent p2pSession s2")
+	}
+	s2.close()
+}

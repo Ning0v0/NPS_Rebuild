@@ -387,7 +387,7 @@ auth_key = metrics_secret_key
 metrics_enabled = false
 `)
 
-	// /healthz always returns 200 JSON
+	// Unauthenticated /healthz returns minimal 200 JSON without leaking version/counts
 	hzRR := doReq(http.MethodGet, "/healthz", nil, nil, nil)
 	if hzRR.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /healthz, got %d", hzRR.Code)
@@ -395,6 +395,18 @@ metrics_enabled = false
 	var hz map[string]interface{}
 	if err := json.Unmarshal(hzRR.Body.Bytes(), &hz); err != nil || hz["status"] != "ok" {
 		t.Fatalf("unexpected /healthz body: %s (%v)", hzRR.Body.String(), err)
+	}
+	if _, leaked := hz["version"]; leaked {
+		t.Fatalf("unauthenticated /healthz should not expose version/telemetry: %s", hzRR.Body.String())
+	}
+	// Loopback plain HTTP /healthz probe succeeds for Docker/K8s; remote plain HTTP /healthz is redirected
+	hzLocal := doPlainHTTPReq(http.MethodGet, "/healthz", nil, nil, nil, "127.0.0.1:4567")
+	if hzLocal.Code != http.StatusOK {
+		t.Fatalf("expected 200 on loopback HTTP /healthz probe, got %d", hzLocal.Code)
+	}
+	hzRemote := doPlainHTTPReq(http.MethodGet, "http://nps.example.com/healthz", nil, nil, nil, "198.51.100.77:4567")
+	if hzRemote.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 on non-loopback plain HTTP /healthz, got %d", hzRemote.Code)
 	}
 
 	// /metrics is 403 when metrics_enabled=false and unauthenticated
@@ -1112,8 +1124,26 @@ web_password = adminpass
 web_open_ssl = true
 `)
 	getLogin := doPlainHTTPReq(http.MethodGet, "http://nps.example.com:8080/login/index", nil, nil, nil, "198.51.100.10:4000")
-	if getLogin.Code != http.StatusPermanentRedirect || getLogin.Header().Get("Location") != "https://nps.example.com:8080/login/index" {
-		t.Fatalf("expected 308 redirect to https:// on plain HTTP GET, got %d loc=%q", getLogin.Code, getLogin.Header().Get("Location"))
+	if getLogin.Code != http.StatusTemporaryRedirect || getLogin.Header().Get("Location") != "https://nps.example.com:8080/login/index" {
+		t.Fatalf("expected 307 redirect to https:// on plain HTTP GET, got %d loc=%q", getLogin.Code, getLogin.Header().Get("Location"))
+	}
+
+	// 1b. When web_host is customized, unknown Host header must NOT produce an open redirect (M1)
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+web_open_ssl = true
+web_host = panel.example.com
+`)
+	evilRedirect := doPlainHTTPReq(http.MethodGet, "http://evil.attacker.com:8080/login/index", nil, nil, nil, "198.51.100.10:4005")
+	if evilRedirect.Code != http.StatusUpgradeRequired || evilRedirect.Header().Get("Location") != "" {
+		t.Fatalf("expected 426 without Location on spoofed Host redirect, got %d loc=%q", evilRedirect.Code, evilRedirect.Header().Get("Location"))
+	}
+	goodRedirect := doPlainHTTPReq(http.MethodGet, "http://panel.example.com:8080/login/index", nil, nil, nil, "198.51.100.10:4006")
+	if goodRedirect.Code != http.StatusTemporaryRedirect || goodRedirect.Header().Get("Location") != "https://panel.example.com:8080/login/index" {
+		t.Fatalf("expected 307 redirect for configured web_host, got %d loc=%q", goodRedirect.Code, goodRedirect.Header().Get("Location"))
 	}
 
 	postLogin := doPlainHTTPReq(http.MethodPost, "http://nps.example.com:8080/login/verify", url.Values{
@@ -1219,9 +1249,11 @@ auth_key = api_secret_change_pass
 		t.Fatalf("expected 403 for API-authed POST /index/changepassword, got %d", rr.Code)
 	}
 
-	// Admin logs in
+	// Admin logs in on two separate sessions (M5: changing password must invalidate ALL other admin sessions)
 	adminLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"oldpass123"}}, nil, nil)
 	adminCookies := adminLogin.Result().Cookies()
+	adminLogin2 := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"oldpass123"}}, nil, nil)
+	adminCookies2 := adminLogin2.Result().Cookies()
 	cpPage := doReq(http.MethodGet, "/index/changepassword", nil, adminCookies, nil)
 	if cpPage.Code != http.StatusOK || !strings.Contains(cpPage.Body.String(), "/index/changepassword") {
 		t.Fatalf("expected 200 on admin GET /index/changepassword, got %d", cpPage.Code)
@@ -1268,9 +1300,12 @@ auth_key = api_secret_change_pass
 		t.Fatalf("unexpected saved nps.conf content:\n%s", savedConf)
 	}
 
-	// Old session invalidated
+	// Both the current and any other pre-existing admin sessions must be invalidated
 	if afterRR := doReq(http.MethodGet, "/index/index", nil, adminCookies, nil); afterRR.Code != http.StatusFound {
 		t.Fatalf("expected old session invalidated after password change (302), got %d", afterRR.Code)
+	}
+	if otherRR := doReq(http.MethodGet, "/index/index", nil, adminCookies2, nil); otherRR.Code != http.StatusFound {
+		t.Fatalf("expected secondary admin session invalidated after password change (302), got %d", otherRR.Code)
 	}
 	// Old password fails; new password logs in cleanly
 	oldLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"oldpass123"}}, nil, nil)
@@ -1332,5 +1367,62 @@ allow_user_login = true
 	}
 	if userPayload["load"] != "{}" || userPayload["clientCount"] != float64(1) {
 		t.Fatalf("unexpected non-admin systeminfo payload: %v", userPayload)
+	}
+}
+
+func TestAPIAuthBruteForceThrottleAndEditUsernameEnumGuard(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+auth_key = real_secret_api_key
+allow_user_login = true
+allow_user_change_username = false
+`)
+	// 1. Repeated invalid API auth attempts must trigger 429 Too Many Requests (M6)
+	var got429 bool
+	for i := 0; i < 25; i++ {
+		rr := doReqWithTLS(http.MethodPost, "/client/list", url.Values{
+			"auth_key":  {"00000000000000000000000000000000"},
+			"timestamp": {strconv.FormatInt(time.Now().Unix(), 10)},
+		}, nil, nil, true, "198.51.100.88:5000")
+		if rr.Code == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Fatal("expected HTTP 429 rate limit on repeated invalid API auth attempts")
+	}
+
+	// 2. Non-admin editing self with allow_user_change_username=false must NOT enumerate other usernames (L2)
+	u1Hash, _ := crypt.HashPassword("pass1111")
+	u2Hash, _ := crypt.HashPassword("pass2222")
+	u1 := &file.Client{Id: 31, VerifyKey: "vk-enum-31", Status: true, WebUserName: "userone", WebPassword: u1Hash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	u2 := &file.Client{Id: 32, VerifyKey: "vk-enum-32", Status: true, WebUserName: "usertwo", WebPassword: u2Hash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(u1)
+	_ = file.GetDb().NewClient(u2)
+	defer func() {
+		_ = file.GetDb().DelClient(31)
+		_ = file.GetDb().DelClient(32)
+	}()
+
+	l1 := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"userone"}, "password": {"pass1111"}}, nil, nil)
+	c1 := l1.Result().Cookies()
+	p1 := doReq(http.MethodGet, "/client/list", nil, c1, nil)
+	m1 := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(p1.Body.String())
+	csrf1 := map[string]string{"X-CSRF-Token": m1[1]}
+
+	editRR := doReq(http.MethodPost, "/client/edit", url.Values{
+		"id":           {"31"},
+		"web_username": {"usertwo"},
+		"remark":       {"ok"},
+	}, c1, csrf1)
+	if strings.Contains(editRR.Body.String(), "duplicate") {
+		t.Fatalf("username enumeration leaked duplicate error when allow_user_change_username=false: %s", editRR.Body.String())
+	}
+	if gotU1, _ := file.GetDb().GetClient(31); gotU1.WebUserName != "userone" {
+		t.Fatalf("expected userone username unchanged, got %q", gotU1.WebUserName)
 	}
 }

@@ -37,6 +37,18 @@ func (s *Flow) Snapshot() (in, out int64) {
 	return s.InletFlow, s.ExportFlow
 }
 
+func (s *Flow) Limit() int64 {
+	s.RLock()
+	defer s.RUnlock()
+	return s.FlowLimit
+}
+
+func (s *Flow) SetLimit(limit int64) {
+	s.Lock()
+	s.FlowLimit = limit
+	s.Unlock()
+}
+
 type Config struct {
 	U        string
 	P        string
@@ -103,13 +115,16 @@ func (s *Client) AddConn() {
 }
 
 func (s *Client) GetConn() bool {
-	if s.MaxConn == 0 {
+	s.RLock()
+	maxConn := s.MaxConn
+	s.RUnlock()
+	if maxConn == 0 {
 		s.CutConn()
 		return true
 	}
 	for {
 		cur := atomic.LoadInt32(&s.NowConn)
-		if int(cur) >= s.MaxConn {
+		if int(cur) >= maxConn {
 			return false
 		}
 		if atomic.CompareAndSwapInt32(&s.NowConn, cur, cur+1) {
@@ -118,7 +133,37 @@ func (s *Client) GetConn() bool {
 	}
 }
 
+func (s *Client) SnapshotConfig() (useCrypt, useCompress bool) {
+	s.RLock()
+	if s.Cnf != nil {
+		useCrypt = s.Cnf.Crypt
+		useCompress = s.Cnf.Compress
+	}
+	s.RUnlock()
+	return
+}
+
+func (s *Client) GetRate() *rate.Rate {
+	s.RLock()
+	r := s.Rate
+	s.RUnlock()
+	return r
+}
+
+func (s *Client) GetMaxTunnelNum() int {
+	s.RLock()
+	m := s.MaxTunnelNum
+	s.RUnlock()
+	return m
+}
+
 func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
+	t.RLock()
+	tPort := t.Port
+	tMode := t.Mode
+	tPwd := t.Password
+	t.RUnlock()
+
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
 		v.RLock()
@@ -128,7 +173,7 @@ func (s *Client) HasTunnel(t *Tunnel) (exist bool) {
 		vpwd := v.Password
 		v.RUnlock()
 		if vc != nil && vc.Id == s.Id {
-			if (vport == t.Port && t.Port != 0) || ((t.Mode == "secret" || t.Mode == "p2p") && t.Password != "" && vmode == t.Mode && vpwd == t.Password) {
+			if (vport == tPort && tPort != 0) || ((tMode == "secret" || tMode == "p2p") && tPwd != "" && vmode == tMode && vpwd == tPwd) {
 				exist = true
 				return false
 			}

@@ -5,6 +5,7 @@ package pmux
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"io"
 	"net"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/beego/beego/v2/core/logs"
 	"github.com/pkg/errors"
 )
@@ -40,6 +42,9 @@ type PortMux struct {
 	mu          sync.Mutex
 	doneCh      chan struct{}
 	managerHost string
+	hasHTTP     bool
+	hasHTTPS    bool
+	hasWeb      bool
 	clientConn  chan *PortConn
 	httpConn    chan *PortConn
 	httpsConn   chan *PortConn
@@ -47,9 +52,16 @@ type PortMux struct {
 }
 
 func NewPortMux(port int, managerHost string) *PortMux {
+	return NewPortMuxWithServices(port, managerHost, true, true, true)
+}
+
+func NewPortMuxWithServices(port int, managerHost string, hasHTTP, hasHTTPS, hasWeb bool) *PortMux {
 	pMux := &PortMux{
 		managerHost: managerHost,
 		port:        port,
+		hasHTTP:     hasHTTP,
+		hasHTTPS:    hasHTTPS,
+		hasWeb:      hasWeb,
 		doneCh:      make(chan struct{}),
 		clientConn:  make(chan *PortConn),
 		httpConn:    make(chan *PortConn),
@@ -133,8 +145,12 @@ func (pMux *PortMux) process(conn net.Conn) {
 				return
 			}
 			if len(b) == 0 {
-				// Reached end of HTTP headers without a Host header; route to httpConn
-				ch = pMux.httpConn
+				// Reached end of HTTP headers without a Host header; route to httpConn (or managerConn if only Web is muxed)
+				if !pMux.hasHTTP && pMux.hasWeb {
+					ch = pMux.managerConn
+				} else {
+					ch = pMux.httpConn
+				}
 				if buffered, _ := r.Peek(r.Buffered()); len(buffered) > 0 {
 					buffer.Write(buffered)
 				}
@@ -144,7 +160,7 @@ func (pMux *PortMux) process(conn net.Conn) {
 			line := string(b)
 			if len(line) >= 5 && strings.EqualFold(line[:5], "host:") {
 				hostVal := strings.TrimSpace(line[5:])
-				if strings.EqualFold(common.GetIpByAddr(hostVal), pMux.managerHost) && pMux.managerHost != "" {
+				if (pMux.hasWeb && !pMux.hasHTTP) || (strings.EqualFold(common.GetIpByAddr(hostVal), common.GetIpByAddr(pMux.managerHost)) && pMux.managerHost != "") {
 					ch = pMux.managerConn
 				} else {
 					ch = pMux.httpConn
@@ -158,9 +174,57 @@ func (pMux *PortMux) process(conn net.Conn) {
 		}
 	case CLIENT: // client connection
 		ch = pMux.clientConn
-	default: // https
-		readMore = true
-		ch = pMux.httpsConn
+	default: // TLS (HTTPS domain proxy OR TLS Web management) or other
+		if buf[0] == 0x16 {
+			var remHdr [2]byte
+			if _, hdrErr := io.ReadFull(conn, remHdr[:]); hdrErr != nil {
+				_ = conn.Close()
+				return
+			}
+			recLen := int(binary.BigEndian.Uint16(remHdr[:]))
+			const maxTLSRecordLen = 16384
+			if recLen >= 42 && recLen <= maxTLSRecordLen {
+				raw := make([]byte, 5+recLen)
+				copy(raw[:3], buf)
+				copy(raw[3:5], remHdr[:])
+				if _, bodyErr := io.ReadFull(conn, raw[5:]); bodyErr != nil {
+					_ = conn.Close()
+					return
+				}
+				payloadCopy := append([]byte(nil), raw[5:]...)
+				hello := new(crypt.ClientHelloMsg)
+				var sni string
+				if hello.Unmarshal(payloadCopy) {
+					sni = hello.GetServerName()
+				}
+				mgrHost := common.GetIpByAddr(pMux.managerHost)
+				if pMux.hasWeb && (!pMux.hasHTTPS || (mgrHost != "" && sni != "" && strings.EqualFold(sni, mgrHost))) {
+					ch = pMux.managerConn
+				} else {
+					ch = pMux.httpsConn
+				}
+				rs = raw
+				readMore = false
+			} else {
+				raw := make([]byte, 5)
+				copy(raw[:3], buf)
+				copy(raw[3:5], remHdr[:])
+				rs = raw
+				readMore = true
+				if pMux.hasWeb && !pMux.hasHTTPS {
+					ch = pMux.managerConn
+				} else {
+					ch = pMux.httpsConn
+				}
+			}
+		} else {
+			readMore = true
+			if pMux.hasWeb && !pMux.hasHTTPS {
+				ch = pMux.managerConn
+			} else {
+				ch = pMux.httpsConn
+			}
+		}
 	}
 	if ch == nil {
 		_ = conn.Close()

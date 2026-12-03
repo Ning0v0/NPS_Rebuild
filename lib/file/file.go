@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/rate"
 	"github.com/beego/beego/v2/core/logs"
 )
@@ -22,6 +23,7 @@ func NewJsonDb(runPath string) *JsonDb {
 		TaskFilePath:   filepath.Join(runPath, "conf", "tasks.json"),
 		HostFilePath:   filepath.Join(runPath, "conf", "hosts.json"),
 		ClientFilePath: filepath.Join(runPath, "conf", "clients.json"),
+		md5Tasks:       make(map[string]int),
 	}
 }
 
@@ -37,6 +39,68 @@ type JsonDb struct {
 	TaskFilePath     string // task file path
 	HostFilePath     string // host file path
 	ClientFilePath   string // client file path
+	md5TasksMu       sync.RWMutex
+	md5Tasks         map[string]int
+}
+
+func (s *JsonDb) IndexTask(t *Tunnel) {
+	if t == nil {
+		return
+	}
+	t.RLock()
+	id := t.Id
+	mode := t.Mode
+	pwd := t.Password
+	t.RUnlock()
+
+	s.md5TasksMu.Lock()
+	if s.md5Tasks == nil {
+		s.md5Tasks = make(map[string]int)
+	}
+	for k, existingID := range s.md5Tasks {
+		if existingID == id {
+			delete(s.md5Tasks, k)
+		}
+	}
+	if (mode == "secret" || mode == "p2p") && pwd != "" {
+		s.md5Tasks[crypt.Md5(pwd)] = id
+	}
+	s.md5TasksMu.Unlock()
+}
+
+func (s *JsonDb) UnindexTask(id int) {
+	s.md5TasksMu.Lock()
+	for k, existingID := range s.md5Tasks {
+		if existingID == id {
+			delete(s.md5Tasks, k)
+		}
+	}
+	s.md5TasksMu.Unlock()
+}
+
+func (s *JsonDb) LookupTaskByMd5(md5Pwd string) *Tunnel {
+	if md5Pwd == "" {
+		return nil
+	}
+	s.md5TasksMu.RLock()
+	id, ok := s.md5Tasks[md5Pwd]
+	s.md5TasksMu.RUnlock()
+	if !ok {
+		return nil
+	}
+	v, exists := s.Tasks.Load(id)
+	if !exists {
+		return nil
+	}
+	t := v.(*Tunnel)
+	t.RLock()
+	mode := t.Mode
+	pwd := t.Password
+	t.RUnlock()
+	if (mode == "secret" || mode == "p2p") && pwd != "" && crypt.ConstantTimeEqual(crypt.Md5(pwd), md5Pwd) {
+		return t
+	}
+	return nil
 }
 
 func (s *JsonDb) LoadTaskFromJsonFile() {
@@ -56,6 +120,7 @@ func (s *JsonDb) LoadTaskFromJsonFile() {
 			post.Target = new(Target)
 		}
 		s.Tasks.Store(post.Id, post)
+		s.IndexTask(post)
 		if post.Id > int(s.TaskIncreaseId) {
 			s.TaskIncreaseId = int32(post.Id)
 		}

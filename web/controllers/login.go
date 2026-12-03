@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -33,16 +32,9 @@ const (
 )
 
 var (
-	ipRecordMu     sync.Mutex
-	ipRecord       = make(map[string]*record)
-	registerRecMu  sync.Mutex
-	registerRecord = make(map[string]*record)
+	loginFailLimiter = common.NewIPRateLimiter(10, time.Minute, maxTrackedLoginIPs)
+	registerLimiter  = common.NewIPRateLimiter(maxRegisterPerIPHour, time.Hour, maxTrackedLoginIPs)
 )
-
-type record struct {
-	hasLoginFailTimes int
-	lastLoginTime     time.Time
-}
 
 func isIPTrustedProxy(ipStr string, trustedSpec string) bool {
 	if trustedSpec == "" {
@@ -136,18 +128,9 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	now := time.Now()
 	ip := resolveClientIP(self.Ctx.Request)
 
-	ipRecordMu.Lock()
-	clearExpiredIPRecordsLocked(now)
-	if vv, ok := ipRecord[ip]; ok {
-		if now.Sub(vv.lastLoginTime) >= time.Minute {
-			vv.hasLoginFailTimes = 0
-		}
-		if vv.hasLoginFailTimes >= 10 {
-			ipRecordMu.Unlock()
-			return false
-		}
+	if loginFailLimiter.IsBlocked(ip, now) {
+		return false
 	}
-	ipRecordMu.Unlock()
 
 	cfgUser := beego.AppConfig.DefaultString("web_username", "")
 	cfgPass := beego.AppConfig.DefaultString("web_password", "")
@@ -209,56 +192,27 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 		_ = self.SetSession("auth", true)
 		_ = self.SetSession("isAdmin", isAdmin)
 		if isAdmin {
+			_ = self.SetSession("adminEpoch", currentAdminSessionEpoch())
 			_ = self.DelSession("clientId")
 			_ = self.DelSession("username")
 		} else {
+			_ = self.DelSession("adminEpoch")
 			_ = self.SetSession("clientId", loginClientID)
 			_ = self.SetSession("username", loginUsername)
 		}
 		_ = self.SetSession("csrf_token", crypt.GetRandomString(32))
-		ipRecordMu.Lock()
-		delete(ipRecord, ip)
-		ipRecordMu.Unlock()
+		loginFailLimiter.Clear(ip)
 		return true
 	}
 
 	if explicit {
-		ipRecordMu.Lock()
-		if vv, ok := ipRecord[ip]; ok {
-			vv.lastLoginTime = now
-			vv.hasLoginFailTimes++
-		} else if len(ipRecord) < maxTrackedLoginIPs {
-			ipRecord[ip] = &record{
-				hasLoginFailTimes: 1,
-				lastLoginTime:     now,
-			}
-		}
-		ipRecordMu.Unlock()
+		loginFailLimiter.RecordFailure(ip, now)
 	}
 	return false
 }
 
 func allowRegisterForIP(ip string, now time.Time) bool {
-	registerRecMu.Lock()
-	defer registerRecMu.Unlock()
-	for k, v := range registerRecord {
-		if now.Sub(v.lastLoginTime) >= time.Hour {
-			delete(registerRecord, k)
-		}
-	}
-	if vv, ok := registerRecord[ip]; ok {
-		if vv.hasLoginFailTimes >= maxRegisterPerIPHour {
-			return false
-		}
-		vv.hasLoginFailTimes++
-		vv.lastLoginTime = now
-		return true
-	}
-	if len(registerRecord) >= maxTrackedLoginIPs {
-		return false
-	}
-	registerRecord[ip] = &record{hasLoginFailTimes: 1, lastLoginTime: now}
-	return true
+	return registerLimiter.Allow(ip, now)
 }
 
 func (self *LoginController) Register() {
@@ -349,15 +303,4 @@ func (self *LoginController) Out() {
 	}
 	safeDestroySession(&self.Controller)
 	self.Redirect(beego.AppConfig.DefaultString("web_base_url", "")+"/login/index", http.StatusFound)
-}
-
-func clearExpiredIPRecordsLocked(now time.Time) {
-	if len(ipRecord) == 0 {
-		return
-	}
-	for k, v := range ipRecord {
-		if now.Sub(v.lastLoginTime) >= time.Minute {
-			delete(ipRecord, k)
-		}
-	}
 }

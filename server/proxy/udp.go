@@ -15,7 +15,16 @@ import (
 	"github.com/beego/beego/v2/core/logs"
 )
 
-const maxUdpSessions = 4096
+const (
+	maxUdpSessions  = 4096
+	udpPacketQueue  = 1024
+	udpDispatchWork = 64
+)
+
+type udpPacket struct {
+	addr *net.UDPAddr
+	data []byte
+}
 
 type udpSession struct {
 	ready   chan struct{}
@@ -31,13 +40,26 @@ type UdpModeServer struct {
 	mu           sync.Mutex
 	listener     *net.UDPConn
 	closed       bool
+	stopCh       chan struct{}
+	stopOnce     sync.Once
 }
 
 func NewUdpModeServer(bridge NetBridge, task *file.Tunnel) *UdpModeServer {
 	s := new(UdpModeServer)
 	s.Bridge = bridge
 	s.Task = task
+	s.stopCh = make(chan struct{})
 	return s
+}
+
+func (s *UdpModeServer) ensureStopCh() <-chan struct{} {
+	s.mu.Lock()
+	if s.stopCh == nil {
+		s.stopCh = make(chan struct{})
+	}
+	ch := s.stopCh
+	s.mu.Unlock()
+	return ch
 }
 
 // Start listens for incoming UDP datagrams and tunnels each source address through NPS.
@@ -60,6 +82,43 @@ func (s *UdpModeServer) Start() error {
 	}
 	s.listener = l
 	s.mu.Unlock()
+
+	stopCh := s.ensureStopCh()
+	pktCh := make(chan udpPacket, udpPacketQueue)
+	for i := 0; i < udpDispatchWork; i++ {
+		go func() {
+			for {
+				select {
+				case <-stopCh:
+					return
+				case pkt := <-pktCh:
+					addrKey := pkt.addr.String()
+					if existing, ok := s.addrMap.Load(addrKey); ok {
+						ex := existing.(*udpSession)
+						select {
+						case <-ex.ready:
+						case <-stopCh:
+							return
+						}
+						if ex.err == nil && ex.target != nil {
+							ex.writeMu.Lock()
+							_, _ = ex.target.Write(pkt.data)
+							ex.writeMu.Unlock()
+							if s.Task != nil && s.Task.Flow != nil {
+								s.Task.Flow.Add(int64(len(pkt.data)), 0)
+							}
+						}
+						continue
+					}
+					if s.sessionCount.Load() >= maxUdpSessions {
+						continue
+					}
+					go s.process(pkt.addr, pkt.data)
+				}
+			}
+		}()
+	}
+
 	for {
 		buf := common.BufPoolUdp.Get().([]byte)
 		n, addr, err := l.ReadFromUDP(buf)
@@ -73,7 +132,11 @@ func (s *UdpModeServer) Start() error {
 		pkt := append([]byte(nil), buf[:n]...)
 		common.BufPoolUdp.Put(buf)
 		logs.Trace("New udp connection,client %d,remote address %s", s.Task.Client.Id, addr)
-		go s.process(addr, pkt)
+		select {
+		case pktCh <- udpPacket{addr: addr, data: pkt}:
+		default:
+			// Drop excess packets cleanly under UDP flood rather than spawning unbounded goroutines.
+		}
 	}
 	return nil
 }
@@ -182,6 +245,14 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 }
 
 func (s *UdpModeServer) Close() error {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		if s.stopCh == nil {
+			s.stopCh = make(chan struct{})
+		}
+		close(s.stopCh)
+		s.mu.Unlock()
+	})
 	s.mu.Lock()
 	s.closed = true
 	l := s.listener

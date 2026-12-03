@@ -163,24 +163,33 @@ func (https *HttpsServer) handleHttps(c net.Conn) {
 		logs.Notice("the url %s can't be parsed!", hostName)
 		return
 	}
-	if host.Client == nil || host.Target == nil {
+	host.RLock()
+	hID := host.Id
+	hClient := host.Client
+	hTarget := host.Target
+	hFlow := host.Flow
+	host.RUnlock()
+	if hClient == nil || hTarget == nil {
 		_ = c.Close()
 		return
 	}
-	if err := https.CheckFlowAndConnNum(host.Client); err != nil {
-		logs.Warn("client id %d, host id %d, error %s, when https connection", host.Client.Id, host.Id, err.Error())
+	if err := https.CheckFlowAndConnNum(hClient); err != nil {
+		logs.Warn("client id %d, host id %d, error %s, when https connection", hClient.Id, hID, err.Error())
 		_ = c.Close()
 		return
 	}
-	defer host.Client.AddConn()
-	targetAddr, err := host.Target.GetRandomTarget()
+	defer hClient.AddConn()
+	targetAddr, err := hTarget.GetRandomTarget()
 	if err != nil {
 		logs.Warn(err.Error())
 		_ = c.Close()
 		return
 	}
-	logs.Trace("new https connection,clientId %d,host %s,remote address %s", host.Client.Id, r.Host, c.RemoteAddr().String())
-	_ = https.DealClient(conn.NewConn(c), host.Client, targetAddr, rb, common.CONN_TCP, nil, host.Flow, host.Target.LocalProxy)
+	hTarget.RLock()
+	localProxy := hTarget.LocalProxy
+	hTarget.RUnlock()
+	logs.Trace("new https connection,clientId %d,host %s,remote address %s", hClient.Id, r.Host, c.RemoteAddr().String())
+	_ = https.DealClient(conn.NewConn(c), hClient, targetAddr, rb, common.CONN_TCP, nil, hFlow, localProxy)
 }
 
 // GetServerNameFromClientHello safely reads a complete TLS ClientHello record with a read deadline.

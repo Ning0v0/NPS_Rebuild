@@ -108,11 +108,11 @@ func (s *WebServer) Start() error {
 		if !reverseProxyMode {
 			rawCert := strings.TrimSpace(beego.AppConfig.DefaultString("web_cert_file", ""))
 			if rawCert == "" {
-				rawCert = "conf/server.pem"
+				rawCert = "conf/web.pem"
 			}
 			rawKey := strings.TrimSpace(beego.AppConfig.DefaultString("web_key_file", ""))
 			if rawKey == "" {
-				rawKey = "conf/server.key"
+				rawKey = "conf/web.key"
 			}
 			certPath := resolveWebCertTarget(rawCert)
 			keyPath := resolveWebCertTarget(rawKey)
@@ -196,6 +196,12 @@ func (c *peekedConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
+const (
+	maxGlobalPeekConns = 2048
+	maxPerIPPeekConns  = 32
+	peekFirstByteTTL   = 2 * time.Second
+)
+
 // httpOrTLSListener peeks the first byte of each connection so TLS clients receive
 // a *tls.Conn (r.TLS != nil) while plain HTTP requests arrive with r.TLS == nil and
 // are immediately redirected/rejected by router middleware without serving app content.
@@ -205,6 +211,8 @@ type httpOrTLSListener struct {
 	readyCh   chan net.Conn
 	errCh     chan error
 	sem       chan struct{}
+	ipMu      sync.Mutex
+	ipConns   map[string]int
 	stopCh    chan struct{}
 	closeOnce sync.Once
 }
@@ -213,13 +221,34 @@ func newHttpOrTLSListener(inner net.Listener, tlsCfg *tls.Config) *httpOrTLSList
 	l := &httpOrTLSListener{
 		Listener: inner,
 		tlsCfg:   tlsCfg,
-		readyCh:  make(chan net.Conn, 64),
+		readyCh:  make(chan net.Conn, 128),
 		errCh:    make(chan error, 1),
-		sem:      make(chan struct{}, 256),
+		sem:      make(chan struct{}, maxGlobalPeekConns),
+		ipConns:  make(map[string]int),
 		stopCh:   make(chan struct{}),
 	}
 	go l.acceptLoop()
 	return l
+}
+
+func (l *httpOrTLSListener) acquireIPSlot(ip string) bool {
+	l.ipMu.Lock()
+	defer l.ipMu.Unlock()
+	if l.ipConns[ip] >= maxPerIPPeekConns {
+		return false
+	}
+	l.ipConns[ip]++
+	return true
+}
+
+func (l *httpOrTLSListener) releaseIPSlot(ip string) {
+	l.ipMu.Lock()
+	if cur := l.ipConns[ip]; cur <= 1 {
+		delete(l.ipConns, ip)
+	} else {
+		l.ipConns[ip] = cur - 1
+	}
+	l.ipMu.Unlock()
 }
 
 func (l *httpOrTLSListener) acceptLoop() {
@@ -232,18 +261,30 @@ func (l *httpOrTLSListener) acceptLoop() {
 			}
 			return
 		}
+		ip := ""
+		if ra := raw.RemoteAddr(); ra != nil {
+			ip = common.GetIpByAddr(ra.String())
+		}
+		if !l.acquireIPSlot(ip) {
+			_ = raw.Close()
+			continue
+		}
 		select {
 		case l.sem <- struct{}{}:
-			go l.classify(raw)
+			go l.classify(raw, ip)
 		default:
+			l.releaseIPSlot(ip)
 			_ = raw.Close()
 		}
 	}
 }
 
-func (l *httpOrTLSListener) classify(raw net.Conn) {
-	defer func() { <-l.sem }()
-	_ = raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+func (l *httpOrTLSListener) classify(raw net.Conn, ip string) {
+	defer func() {
+		<-l.sem
+		l.releaseIPSlot(ip)
+	}()
+	_ = raw.SetReadDeadline(time.Now().Add(peekFirstByteTTL))
 	var first [1]byte
 	_, err := io.ReadFull(raw, first[:])
 	if err != nil {
