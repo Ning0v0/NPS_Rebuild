@@ -170,7 +170,7 @@ func StartLocalServer(l *config.LocalServer, config *config.CommonConfig) error 
 	}
 	listenIP := l.Ip
 	if listenIP == "" {
-		listenIP = "0.0.0.0"
+		listenIP = "127.0.0.1"
 	}
 	ip := net.ParseIP(listenIP)
 	if ip == nil {

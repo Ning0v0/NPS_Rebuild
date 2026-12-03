@@ -102,24 +102,27 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 	if vKey == "" {
 		return 0, errors.New("not found")
 	}
-	var exist bool
+	var matched *Client
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		v.Lock()
+		v.RLock()
 		active := v.Status && v.VerifyKey != ""
 		vkey := v.VerifyKey
+		cid := v.Id
+		v.RUnlock()
 		if active && crypt.ConstantTimeEqual(common.Getverifyval(vkey), vKey) {
-			v.Addr = common.GetIpByAddr(addr)
-			id = v.Id
-			exist = true
-			v.Unlock()
+			id = cid
+			matched = v
 			return false
 		}
-		v.Unlock()
 		return true
 	})
-	if exist {
-		return
+	if matched != nil {
+		remoteIP := common.GetIpByAddr(addr)
+		matched.Lock()
+		matched.Addr = remoteIP
+		matched.Unlock()
+		return id, nil
 	}
 	return 0, errors.New("not found")
 }

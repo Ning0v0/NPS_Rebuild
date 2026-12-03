@@ -192,26 +192,62 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		return
 	}
 	var isCrypt, isCompress bool
-	s.Task.Client.RLock()
-	if s.Task.Client.Cnf != nil {
-		isCrypt = s.Task.Client.Cnf.Crypt
-		isCompress = s.Task.Client.Cnf.Compress
+	s.Task.RLock()
+	taskClient := s.Task.Client
+	taskTarget := s.Task.Target
+	taskFlow := s.Task.Flow
+	taskID := s.Task.Id
+	s.Task.RUnlock()
+	if taskClient == nil || taskTarget == nil {
+		sess.err = errors.New("udp task target or client not configured")
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		return
 	}
-	clientRate := s.Task.Client.Rate
-	s.Task.Client.RUnlock()
+	taskClient.RLock()
+	if taskClient.Cnf != nil {
+		isCrypt = taskClient.Cnf.Crypt
+		isCompress = taskClient.Cnf.Compress
+	}
+	clientRate := taskClient.Rate
+	taskClient.RUnlock()
 
-	link := conn.NewLink(common.CONN_UDP, targetAddr, isCrypt, isCompress, addrKey, s.Task.Target.LocalProxy)
-	clientConn, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
+	taskTarget.RLock()
+	localProxy := taskTarget.LocalProxy
+	taskTarget.RUnlock()
+
+	link := conn.NewLink(common.CONN_UDP, targetAddr, isCrypt, isCompress, addrKey, localProxy)
+	clientConn, err := s.Bridge.SendLinkInfo(taskClient.Id, link, s.Task)
 	if err != nil {
 		sess.err = err
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
 		return
 	}
+	stopCh := s.ensureStopCh()
+	select {
+	case <-stopCh:
+		_ = clientConn.Close()
+		sess.err = net.ErrClosed
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		return
+	default:
+	}
 	target := conn.GetConn(clientConn, isCrypt, isCompress, clientRate, true)
 	sess.target = target
 	close(sess.ready)
+
+	sessDone := make(chan struct{})
+	go func() {
+		select {
+		case <-stopCh:
+			_ = target.Close()
+		case <-sessDone:
+		}
+	}()
 	defer func() {
+		close(sessDone)
 		s.addrMap.Delete(addrKey)
 		_ = target.Close()
 	}()
@@ -219,8 +255,8 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 	sess.writeMu.Lock()
 	_, _ = target.Write(data)
 	sess.writeMu.Unlock()
-	if s.Task.Flow != nil {
-		s.Task.Flow.Add(int64(len(data)), 0)
+	if taskFlow != nil {
+		taskFlow.Add(int64(len(data)), 0)
 	}
 
 	buf := common.BufPoolUdp.Get().([]byte)
@@ -229,7 +265,7 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		_ = clientConn.SetReadDeadline(time.Now().Add(time.Minute * 10))
 		n, err := target.Read(buf)
 		if err != nil {
-			logs.Warn(err)
+			logs.Warn("udp task %d read closed: %v", taskID, err)
 			return
 		}
 		s.mu.Lock()
@@ -238,8 +274,8 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		if l != nil {
 			_, _ = l.WriteTo(buf[:n], addr)
 		}
-		if s.Task.Flow != nil {
-			s.Task.Flow.Add(0, int64(n))
+		if taskFlow != nil {
+			taskFlow.Add(0, int64(n))
 		}
 	}
 }

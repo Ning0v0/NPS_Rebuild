@@ -17,6 +17,7 @@ const (
 	p2pEntryTTL          = 30 * time.Second
 	p2pPacketQueue       = 1024
 	p2pPacketWorkers     = 64
+	p2pVisitorWaitTime   = 20 * time.Second
 )
 
 type p2pPacket struct {
@@ -42,6 +43,7 @@ type p2p struct {
 	visitorAddr  *net.UDPAddr
 	providerAddr *net.UDPAddr
 	updatedAt    time.Time
+	notifyCh     chan struct{}
 }
 
 func NewP2PServer(p2pPort int) *P2PServer {
@@ -129,6 +131,53 @@ func (s *P2PServer) pruneExpiredLocked(now time.Time) {
 	}
 }
 
+func (s *P2PServer) sendPeerExchange(provider, visitor *net.UDPAddr) {
+	if provider == nil || visitor == nil {
+		return
+	}
+	s.listenerMu.Lock()
+	l := s.listener
+	s.listenerMu.Unlock()
+	if l != nil {
+		_, _ = l.WriteTo([]byte(provider.String()), visitor)
+		_, _ = l.WriteTo([]byte(visitor.String()), provider)
+	}
+}
+
+func (s *P2PServer) waitVisitorMatch(key string, v *p2p) {
+	defer func() { <-s.waiterSem }()
+	timer := time.NewTimer(p2pVisitorWaitTime)
+	defer timer.Stop()
+
+	for {
+		v.mu.Lock()
+		provider := v.providerAddr
+		visitor := v.visitorAddr
+		v.mu.Unlock()
+		if provider != nil && visitor != nil {
+			s.sendPeerExchange(provider, visitor)
+			s.p2pMu.Lock()
+			if cur, ok := s.p2p[key]; ok && cur == v {
+				delete(s.p2p, key)
+			}
+			s.p2pMu.Unlock()
+			return
+		}
+		select {
+		case <-s.stopCh:
+			return
+		case <-timer.C:
+			s.p2pMu.Lock()
+			if cur, ok := s.p2p[key]; ok && cur == v {
+				delete(s.p2p, key)
+			}
+			s.p2pMu.Unlock()
+			return
+		case <-v.notifyCh:
+		}
+	}
+}
+
 func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 	arr := strings.Split(str, common.CONN_DATA_SEQ)
 	if len(arr) < 2 || arr[0] == "" {
@@ -136,7 +185,13 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 	}
 	// Reject packets whose password digest does not match an active P2P task (prevents unauthenticated OOM/DoS).
 	task := file.GetDb().GetTaskByMd5Password(arr[0])
-	if task == nil || !task.Status || task.Mode != "p2p" {
+	if task == nil {
+		return
+	}
+	task.RLock()
+	active := task.Status && task.Mode == "p2p"
+	task.RUnlock()
+	if !active {
 		return
 	}
 
@@ -149,51 +204,47 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 			s.p2pMu.Unlock()
 			return
 		}
-		v = &p2p{updatedAt: now}
+		v = &p2p{
+			updatedAt: now,
+			notifyCh:  make(chan struct{}, 1),
+		}
 		s.p2p[arr[0]] = v
 	}
 	s.p2pMu.Unlock()
 
 	logs.Trace("new p2p connection ,role %s , password %s ,local address %s", arr[1], arr[0], addr.String())
 	if arr[1] == common.WORK_P2P_VISITOR {
-		select {
-		case s.waiterSem <- struct{}{}:
-			defer func() { <-s.waiterSem }()
-		default:
-			return
-		}
 		v.mu.Lock()
 		v.visitorAddr = addr
 		v.updatedAt = time.Now()
+		provider := v.providerAddr
 		v.mu.Unlock()
-		for i := 20; i > 0; i-- {
-			v.mu.Lock()
-			provider := v.providerAddr
-			visitor := v.visitorAddr
-			v.mu.Unlock()
-			if provider != nil {
-				s.listenerMu.Lock()
-				l := s.listener
-				s.listenerMu.Unlock()
-				if l != nil {
-					_, _ = l.WriteTo([]byte(provider.String()), visitor)
-					_, _ = l.WriteTo([]byte(visitor.String()), provider)
-				}
-				break
+		if provider != nil {
+			s.sendPeerExchange(provider, addr)
+			s.p2pMu.Lock()
+			if cur, ok := s.p2p[arr[0]]; ok && cur == v {
+				delete(s.p2p, arr[0])
 			}
-			select {
-			case <-s.stopCh:
-				return
-			case <-time.After(time.Second):
-			}
+			s.p2pMu.Unlock()
+			return
 		}
-		s.p2pMu.Lock()
-		delete(s.p2p, arr[0])
-		s.p2pMu.Unlock()
+		select {
+		case s.waiterSem <- struct{}{}:
+			go s.waitVisitorMatch(arr[0], v)
+		default:
+			return
+		}
 	} else if arr[1] == common.WORK_P2P_PROVIDER {
 		v.mu.Lock()
 		v.providerAddr = addr
 		v.updatedAt = time.Now()
+		nch := v.notifyCh
 		v.mu.Unlock()
+		if nch != nil {
+			select {
+			case nch <- struct{}{}:
+			default:
+			}
+		}
 	}
 }

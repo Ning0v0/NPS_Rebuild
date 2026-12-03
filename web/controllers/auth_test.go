@@ -138,6 +138,7 @@ auth_crypt_key = 1234567812345678
 }
 
 func TestAPIAuthValidAndExpired(t *testing.T) {
+	// 1. Legacy MD5 auth_key is disabled by default unless allow_legacy_md5_api=true
 	setupTestWebApp(t, `
 appname = nps
 runmode = dev
@@ -146,10 +147,30 @@ web_password = strongpass
 auth_key = my_super_secret_api_key
 auth_crypt_key = abcdef0123456789
 `)
-
 	now := time.Now().Unix()
 	ts := strconv.FormatInt(now, 10)
 	validKey := crypt.Md5("my_super_secret_api_key" + ts)
+
+	rrDefaultDeny := doReq(http.MethodPost, "/client/list", url.Values{
+		"auth_key":  {validKey},
+		"timestamp": {ts},
+		"offset":    {"0"},
+		"limit":     {"10"},
+	}, nil, nil)
+	if rrDefaultDeny.Code != http.StatusUnauthorized {
+		t.Fatalf("expected legacy MD5 auth_key to be rejected when allow_legacy_md5_api is false/unset, got %d", rrDefaultDeny.Code)
+	}
+
+	// 2. When allow_legacy_md5_api=true is explicitly set, valid MD5 succeeds and expired fails
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = strongpass
+auth_key = my_super_secret_api_key
+auth_crypt_key = abcdef0123456789
+allow_legacy_md5_api = true
+`)
 
 	rr := doReq(http.MethodPost, "/client/list", url.Values{
 		"auth_key":  {validKey},
@@ -158,7 +179,7 @@ auth_crypt_key = abcdef0123456789
 		"limit":     {"10"},
 	}, nil, nil)
 	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200 for valid API auth, got %d (%s)", rr.Code, rr.Body.String())
+		t.Fatalf("expected 200 for valid API auth with allow_legacy_md5_api=true, got %d (%s)", rr.Code, rr.Body.String())
 	}
 
 	oldTs := strconv.FormatInt(now-120, 10)
@@ -404,9 +425,9 @@ metrics_enabled = false
 	if hzLocal.Code != http.StatusOK {
 		t.Fatalf("expected 200 on loopback HTTP /healthz probe, got %d", hzLocal.Code)
 	}
-	hzRemote := doPlainHTTPReq(http.MethodGet, "http://nps.example.com/healthz", nil, nil, nil, "198.51.100.77:4567")
+	hzRemote := doPlainHTTPReq(http.MethodGet, "http://198.51.100.1/healthz", nil, nil, nil, "198.51.100.77:4567")
 	if hzRemote.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("expected 307 on non-loopback plain HTTP /healthz, got %d", hzRemote.Code)
+		t.Fatalf("expected 307 on non-loopback plain HTTP /healthz with IP host, got %d", hzRemote.Code)
 	}
 
 	// /metrics is 403 when metrics_enabled=false and unauthenticated
@@ -415,12 +436,17 @@ metrics_enabled = false
 		t.Fatalf("expected 403 on unauthenticated /metrics when disabled, got %d", mDeny.Code)
 	}
 
-	// /metrics succeeds with valid API auth
+	// /metrics succeeds with valid HMAC-SHA256 + X-NPS-Nonce auth
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sig := crypt.Md5("metrics_secret_key" + ts)
-	mAuthed := doReq(http.MethodGet, "/metrics?auth_key="+sig+"&timestamp="+ts, nil, nil, nil)
+	nonce := "metrics-nonce-1"
+	hmacSig := crypt.HmacSha256("metrics_secret_key", ts+"\n"+nonce+"\nGET\n/metrics")
+	mAuthed := doReq(http.MethodGet, "/metrics", nil, nil, map[string]string{
+		"X-NPS-Signature": hmacSig,
+		"X-NPS-Timestamp": ts,
+		"X-NPS-Nonce":     nonce,
+	})
 	if mAuthed.Code != http.StatusOK || !strings.Contains(mAuthed.Body.String(), "nps_clients_total") {
-		t.Fatalf("expected 200 Prometheus metrics with API auth, got %d (%s)", mAuthed.Code, mAuthed.Body.String())
+		t.Fatalf("expected 200 Prometheus metrics with HMAC API auth, got %d (%s)", mAuthed.Code, mAuthed.Body.String())
 	}
 
 	// /metrics succeeds openly when metrics_enabled=true
@@ -618,36 +644,16 @@ metrics_enabled = false
 `)
 
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	listSig := crypt.HmacSha256("hmac_strong_api_secret", ts+"\nPOST\n/client/list")
-
-	rrOk := doReq(http.MethodPost, "/client/list", url.Values{"offset": {"0"}, "limit": {"10"}}, nil, map[string]string{
-		"X-NPS-Signature": listSig,
+	// Missing X-NPS-Nonce is rejected by default (hmac_require_nonce=true)
+	listSigNoNonce := crypt.HmacSha256("hmac_strong_api_secret", ts+"\nPOST\n/client/list")
+	if rrNoNonce := doReq(http.MethodPost, "/client/list", url.Values{"offset": {"0"}, "limit": {"10"}}, nil, map[string]string{
+		"X-NPS-Signature": listSigNoNonce,
 		"X-NPS-Timestamp": ts,
-	})
-	if rrOk.Code != http.StatusOK {
-		t.Fatalf("expected 200 for valid HMAC-SHA256 header auth, got %d (%s)", rrOk.Code, rrOk.Body.String())
+	}); rrNoNonce.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when X-NPS-Nonce omitted under default hmac_require_nonce=true, got %d", rrNoNonce.Code)
 	}
 
-	// Replaying the same signature against a different endpoint (/client/del) must be rejected!
-	rrTamper := doReq(http.MethodPost, "/client/del", url.Values{"id": {"1"}}, nil, map[string]string{
-		"X-NPS-Signature": listSig,
-		"X-NPS-Timestamp": ts,
-	})
-	if rrTamper.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 when replaying HMAC signature on different path, got %d", rrTamper.Code)
-	}
-
-	// Valid HMAC-SHA256 also works for /metrics
-	metricsSig := crypt.HmacSha256("hmac_strong_api_secret", ts+"\nGET\n/metrics")
-	rrMet := doReq(http.MethodGet, "/metrics", nil, nil, map[string]string{
-		"X-NPS-Signature": metricsSig,
-		"X-NPS-Timestamp": ts,
-	})
-	if rrMet.Code != http.StatusOK || !strings.Contains(rrMet.Body.String(), "nps_clients_total") {
-		t.Fatalf("expected 200 on /metrics with HMAC-SHA256 auth, got %d", rrMet.Code)
-	}
-
-	// Nonce + Body SHA-256 prevents replay AND body tampering
+	// Nonce + Body SHA-256 succeeds and prevents path replay, nonce replay, AND body tampering
 	formVals := url.Values{"offset": {"0"}, "limit": {"10"}}
 	encodedBody := []byte(formVals.Encode())
 	sum := sha256.Sum256(encodedBody)
@@ -666,6 +672,27 @@ metrics_enabled = false
 	// Exact same nonce replayed must be rejected!
 	if rrReplay := doReq(http.MethodPost, "/client/list", formVals, nil, nonceHeaders); rrReplay.Code != http.StatusUnauthorized {
 		t.Fatalf("expected replayed nonce to return 401, got %d", rrReplay.Code)
+	}
+	// Replaying a valid signature against a different endpoint (/client/del) must be rejected!
+	noncePath := "unique-nonce-v0278-path"
+	sigPath := crypt.HmacSha256("hmac_strong_api_secret", ts+"\n"+noncePath+"\nPOST\n/client/list")
+	if rrTamper := doReq(http.MethodPost, "/client/del", url.Values{"id": {"1"}}, nil, map[string]string{
+		"X-NPS-Signature": sigPath,
+		"X-NPS-Timestamp": ts,
+		"X-NPS-Nonce":     noncePath,
+	}); rrTamper.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when replaying HMAC signature on different path, got %d", rrTamper.Code)
+	}
+	// Valid HMAC-SHA256 with Nonce also works for /metrics
+	metricsNonce := "unique-nonce-v0278-metrics"
+	metricsSig := crypt.HmacSha256("hmac_strong_api_secret", ts+"\n"+metricsNonce+"\nGET\n/metrics")
+	rrMet := doReq(http.MethodGet, "/metrics", nil, nil, map[string]string{
+		"X-NPS-Signature": metricsSig,
+		"X-NPS-Timestamp": ts,
+		"X-NPS-Nonce":     metricsNonce,
+	})
+	if rrMet.Code != http.StatusOK || !strings.Contains(rrMet.Body.String(), "nps_clients_total") {
+		t.Fatalf("expected 200 on /metrics with HMAC-SHA256 auth, got %d", rrMet.Code)
 	}
 	// Tampered body with fresh nonce must be rejected!
 	nonce2 := "unique-nonce-v0278-2"
@@ -1123,9 +1150,22 @@ web_username = admin
 web_password = adminpass
 web_open_ssl = true
 `)
-	getLogin := doPlainHTTPReq(http.MethodGet, "http://nps.example.com:8080/login/index", nil, nil, nil, "198.51.100.10:4000")
-	if getLogin.Code != http.StatusTemporaryRedirect || getLogin.Header().Get("Location") != "https://nps.example.com:8080/login/index" {
-		t.Fatalf("expected 307 redirect to https:// on plain HTTP GET, got %d loc=%q", getLogin.Code, getLogin.Header().Get("Location"))
+	// 1. Direct TLS mode with default web_host=a.o.com rejects arbitrary domain Host redirect (426) while redirecting IP/localhost (307)
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+web_open_ssl = true
+web_host = a.o.com
+`)
+	evilDefault := doPlainHTTPReq(http.MethodGet, "http://evil.attacker.com:8080/login/index", nil, nil, nil, "198.51.100.10:3999")
+	if evilDefault.Code != http.StatusUpgradeRequired || evilDefault.Header().Get("Location") != "" {
+		t.Fatalf("expected 426 without Location on unconfigured Host redirect under sample web_host=a.o.com, got %d loc=%q", evilDefault.Code, evilDefault.Header().Get("Location"))
+	}
+	getLogin := doPlainHTTPReq(http.MethodGet, "http://198.51.100.1:8080/login/index", nil, nil, nil, "198.51.100.10:4000")
+	if getLogin.Code != http.StatusTemporaryRedirect || getLogin.Header().Get("Location") != "https://198.51.100.1:8080/login/index" {
+		t.Fatalf("expected 307 redirect to https:// on plain HTTP IP GET, got %d loc=%q", getLogin.Code, getLogin.Header().Get("Location"))
 	}
 
 	// 1b. When web_host is customized, unknown Host header must NOT produce an open redirect (M1)
@@ -1240,12 +1280,13 @@ auth_key = api_secret_change_pass
 
 	// API key caller must NOT be allowed to change web admin password
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	apiSig := crypt.HmacSha256("api_secret_change_pass", ts+"\nPOST\n/index/changepassword")
+	apiNonce := "nonce-cp-block-1"
+	apiSig := crypt.HmacSha256("api_secret_change_pass", ts+"\n"+apiNonce+"\nPOST\n/index/changepassword")
 	if rr := doReq(http.MethodPost, "/index/changepassword", url.Values{
 		"old_password":     {"oldpass123"},
 		"new_password":     {"pwned123"},
 		"confirm_password": {"pwned123"},
-	}, nil, map[string]string{"X-NPS-Signature": apiSig, "X-NPS-Timestamp": ts}); rr.Code != http.StatusForbidden {
+	}, nil, map[string]string{"X-NPS-Signature": apiSig, "X-NPS-Timestamp": ts, "X-NPS-Nonce": apiNonce}); rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for API-authed POST /index/changepassword, got %d", rr.Code)
 	}
 
@@ -1424,5 +1465,88 @@ allow_user_change_username = false
 	}
 	if gotU1, _ := file.GetDb().GetClient(31); gotU1.WebUserName != "userone" {
 		t.Fatalf("expected userone username unchanged, got %q", gotU1.WebUserName)
+	}
+}
+
+func TestGETDestructiveCSRFBypassBlockedAndClientSessionInvalidation(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_user_login = true
+`)
+	db := file.GetDb()
+	bobHash, _ := crypt.HashPassword("bobpass12")
+	carolHash, _ := crypt.HashPassword("carolpass12")
+	daveHash, _ := crypt.HashPassword("davepass12")
+	bob := &file.Client{Id: 51, VerifyKey: "vk-sess-51", Status: true, WebUserName: "bob", WebPassword: bobHash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	carol := &file.Client{Id: 52, VerifyKey: "vk-sess-52", Status: true, WebUserName: "carol", WebPassword: carolHash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	dave := &file.Client{Id: 53, VerifyKey: "vk-sess-53", Status: true, WebUserName: "dave", WebPassword: daveHash, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewClient(bob)
+	_ = db.NewClient(carol)
+	_ = db.NewClient(dave)
+	defer func() {
+		_ = db.DelClient(51)
+		_ = db.DelClient(52)
+		_ = db.DelClient(53)
+	}()
+	_ = db.NewTask(&file.Tunnel{Id: 501, Mode: "secret", Password: "sec-bob-501", Status: false, Client: bob, Target: &file.Target{TargetStr: "127.0.0.1:22"}})
+	_ = db.NewHost(&file.Host{Id: 502, Host: "bob502.example.com", Scheme: "all", Location: "/", Client: bob, Target: &file.Target{TargetStr: "127.0.0.1:80"}})
+
+	adminLogin := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"adminpass"}}, nil, nil)
+	adminCookies := adminLogin.Result().Cookies()
+	adminPage := doReq(http.MethodGet, "/client/list", nil, adminCookies, nil)
+	m := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(adminPage.Body.String())
+	adminCSRF := map[string]string{"X-CSRF-Token": m[1]}
+
+	// 1. GET requests to state-changing endpoints must return 405 and NOT mutate state (Finding #1)
+	for _, getPath := range []string{
+		"/client/del?id=51",
+		"/client/changestatus?id=51&status=0",
+		"/index/stop?id=501",
+		"/index/del?id=501",
+		"/index/start?id=501",
+		"/index/delhost?id=502",
+	} {
+		rr := doReq(http.MethodGet, getPath, nil, adminCookies, nil)
+		if rr.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405 on GET %s, got %d", getPath, rr.Code)
+		}
+	}
+	if c, err := db.GetClient(51); err != nil || !c.Status {
+		t.Fatalf("GET CSRF bypass mutated client 51: %+v (%v)", c, err)
+	}
+	if _, err := db.GetTask(501); err != nil {
+		t.Fatalf("GET /index/del deleted tunnel 501!")
+	}
+	if _, err := db.GetHostById(502); err != nil {
+		t.Fatalf("GET /index/delhost deleted host 502!")
+	}
+
+	// 2. Disabling, password-resetting, or deleting a non-admin client invalidates its active session immediately (Finding #2)
+	bobCookies := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"bob"}, "password": {"bobpass12"}}, nil, nil).Result().Cookies()
+	carolCookies := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"carol"}, "password": {"carolpass12"}}, nil, nil).Result().Cookies()
+	daveCookies := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"dave"}, "password": {"davepass12"}}, nil, nil).Result().Cookies()
+
+	if rr := doReq(http.MethodGet, "/index/index", nil, bobCookies, nil); rr.Code != http.StatusOK {
+		t.Fatalf("bob initial dashboard expected 200, got %d", rr.Code)
+	}
+	// Disable bob via POST
+	_ = doReq(http.MethodPost, "/client/changestatus", url.Values{"id": {"51"}, "status": {"0"}}, adminCookies, adminCSRF)
+	if rr := doReq(http.MethodGet, "/index/index", nil, bobCookies, nil); rr.Code != http.StatusFound {
+		t.Fatalf("disabled bob session must be invalidated (302), got %d", rr.Code)
+	}
+
+	// Change carol's password via POST
+	_ = doReq(http.MethodPost, "/client/edit", url.Values{"id": {"52"}, "web_password": {"newcarolpass99"}}, adminCookies, adminCSRF)
+	if rr := doReq(http.MethodGet, "/index/index", nil, carolCookies, nil); rr.Code != http.StatusFound {
+		t.Fatalf("password-reset carol session must be invalidated (302), got %d", rr.Code)
+	}
+
+	// Delete dave via POST
+	_ = doReq(http.MethodPost, "/client/del", url.Values{"id": {"53"}}, adminCookies, adminCSRF)
+	if rr := doReq(http.MethodGet, "/index/index", nil, daveCookies, nil); rr.Code != http.StatusFound {
+		t.Fatalf("deleted dave session must be invalidated (302), got %d", rr.Code)
 	}
 }

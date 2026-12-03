@@ -147,7 +147,7 @@ func (s *Conn) ReadFlag() (string, error) {
 // set alive
 func (s *Conn) SetAlive(tp string) {
 	if s.Conn != nil {
-		_ = s.Conn.SetReadDeadline(time.Time{})
+		_ = s.Conn.SetDeadline(time.Time{})
 	}
 }
 

@@ -613,3 +613,47 @@ func TestBridgeReconnectSignalRaceP2PThrottleAndSecretConfigPorts(t *testing.T) 
 	close(stopDrain)
 	drainWG.Wait()
 }
+
+func TestWorkSecretAllowsP2PFallbackRelayWithoutSelfBan(t *testing.T) {
+	b := setupBridgeTest(t, "appname = nps\nrunmode = dev\n")
+	c1 := &file.Client{Id: 21, VerifyKey: "vkey-p2p-fb-21", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(c1)
+	defer func() { _ = file.GetDb().DelClient(c1.Id) }()
+
+	p2pTask := &file.Tunnel{
+		Id:       210,
+		Mode:     "p2p",
+		Status:   true,
+		Password: "p2p-fallback-secret-pw",
+		Client:   c1,
+		Target:   &file.Target{TargetStr: "127.0.0.1:22"},
+	}
+	if err := file.GetDb().NewTask(p2pTask); err != nil {
+		t.Fatalf("NewTask p2p: %v", err)
+	}
+
+	sSec, cSec := net.Pipe()
+	defer cSec.Close()
+	go func() {
+		_, _ = cSec.Write([]byte(crypt.Md5("p2p-fallback-secret-pw")))
+	}()
+	done := make(chan struct{})
+	go func() {
+		b.typeDeal(common.WORK_SECRET, conn.NewConn(sSec), c1.Id, "0.27.20")
+		close(done)
+	}()
+
+	select {
+	case sec := <-b.SecretChan:
+		if sec.Password != crypt.Md5("p2p-fallback-secret-pw") {
+			t.Fatalf("unexpected secret password %q", sec.Password)
+		}
+		_ = sec.Conn.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected WORK_SECRET to accept p2p fallback task instead of rejecting and banning IP")
+	}
+	<-done
+	if b.isBridgeIPBlocked("pipe:0") {
+		t.Fatal("p2p fallback through WORK_SECRET must not trigger secretLimiter ban")
+	}
+}

@@ -225,7 +225,7 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 				connection, err = NewHttpProxyConn(u, server)
 			}
 		} else {
-			connection, err = net.Dial("tcp", server)
+			connection, err = net.DialTimeout("tcp", server, 10*time.Second)
 		}
 	} else {
 		sess, err = kcp.DialWithOptions(server, nil, 10, 3)

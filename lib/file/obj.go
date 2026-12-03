@@ -76,7 +76,23 @@ type Client struct {
 	ConfigConnAllow bool       //is allow connected by config file
 	MaxTunnelNum    int
 	Version         string
+	sessionEpoch    atomic.Uint64
 	sync.RWMutex
+}
+
+func (s *Client) GetSessionEpoch() uint64 {
+	return s.sessionEpoch.Load()
+}
+
+func (s *Client) BumpSessionEpoch() uint64 {
+	return s.sessionEpoch.Add(1)
+}
+
+func (s *Client) IsActive() bool {
+	s.RLock()
+	active := s.Status
+	s.RUnlock()
+	return active
 }
 
 func NewClient(vKey string, noStore bool, noDisplay bool) *Client {

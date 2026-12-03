@@ -166,7 +166,7 @@ func canUseCache(r *http.Request) bool {
 		return false
 	}
 	cc := strings.ToLower(r.Header.Get("Cache-Control"))
-	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") {
+	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") || strings.Contains(cc, "max-age=0") {
 		return false
 	}
 	if strings.Contains(strings.ToLower(r.Header.Get("Pragma")), "no-cache") {
@@ -201,11 +201,23 @@ func isCacheableResponse(resp *http.Response) bool {
 		return false
 	}
 	cc := strings.ToLower(resp.Header.Get("Cache-Control"))
-	if strings.Contains(cc, "no-store") || strings.Contains(cc, "private") || strings.Contains(cc, "no-cache") {
-		return false
+	for _, directive := range strings.Split(cc, ",") {
+		d := strings.TrimSpace(directive)
+		switch d {
+		case "no-store", "private", "no-cache", "must-revalidate", "proxy-revalidate", "max-age=0", "s-maxage=0":
+			return false
+		}
 	}
 	if strings.Contains(strings.ToLower(resp.Header.Get("Pragma")), "no-cache") {
 		return false
+	}
+	if exp := strings.TrimSpace(resp.Header.Get("Expires")); exp != "" {
+		if exp == "0" || exp == "-1" {
+			return false
+		}
+		if expTime, err := http.ParseTime(exp); err != nil || !expTime.After(time.Now()) {
+			return false
+		}
 	}
 	for _, varyVal := range resp.Header.Values("Vary") {
 		for _, field := range strings.Split(varyVal, ",") {

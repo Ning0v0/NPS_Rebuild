@@ -390,6 +390,11 @@ func (s *IndexController) Add() {
 }
 
 func (s *IndexController) GetOneTunnel() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	id := s.getIntNoErr("id")
 	data := make(map[string]interface{})
 	if t, err := file.GetDb().GetTask(id); err != nil {
@@ -529,6 +534,11 @@ func (s *IndexController) Edit() {
 }
 
 func (s *IndexController) Stop() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	id := s.getIntNoErr("id")
 	if err := server.StopServer(id); err != nil {
 		s.ajaxErr("stop error")
@@ -538,6 +548,11 @@ func (s *IndexController) Stop() {
 }
 
 func (s *IndexController) Del() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	id := s.getIntNoErr("id")
 	if err := server.DelTask(id); err != nil {
 		s.ajaxErr("delete error")
@@ -547,6 +562,11 @@ func (s *IndexController) Del() {
 }
 
 func (s *IndexController) Start() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	id := s.getIntNoErr("id")
 	if err := server.StartTask(id); err != nil {
 		s.ajaxErr("start error")
@@ -597,6 +617,11 @@ func (s *IndexController) GetHost() {
 }
 
 func (s *IndexController) DelHost() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	id := s.getIntNoErr("id")
 	if err := file.GetDb().DelHost(id); err != nil {
 		s.ajaxErr("delete error")

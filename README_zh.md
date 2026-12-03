@@ -70,9 +70,9 @@ sudo nps start
 
 > **正式環境安全檢查清單（`conf/nps.conf`）**：
 > 1. 務必修改預設的 `web_username=admin` 與 `web_password=123`（可直接在管理員後台側邊欄「修改密碼」更新，或將 bcrypt 雜湊寫入 `conf/nps.conf`）。
-> 2. 務必修改或清空範例 `public_vkey=123`；若啟用 Web API，請替換預設 16 位元組 `auth_crypt_key` 並設定高強度 `auth_key`。
+> 2. 預設已停用 `public_vkey`（註解關閉）；若啟用 Web API，請替換預設 16 位元組 `auth_crypt_key` 並設定高強度 `auth_key`（預設停用舊版 MD5 API `allow_legacy_md5_api=false` 且強制 HMAC `X-NPS-Nonce` 防重放）。
 > 3. 首次啟動時 `nps` 會自動於 `web_cert_file` / `web_key_file`（預設 `conf/web.pem`、`conf/web.key`）產生每台主機獨立的自簽 ECDSA 憑證；建議於正式環境更換為可信憑證（或置於 Nginx／Cloudflare 等 HTTPS 反向代理後方時設定 `web_open_ssl=false` 與 `trusted_proxies`），並設定 `web_host` / `web_allowed_hosts` 鎖定跳轉白名單。
-> 4. 在不可信網路上使用 `crypt=true` 加密隧道時，建議配置 `bridge_tls_cert_file`/`bridge_tls_key_file` 並於客戶端加上 `-tls_ca` 與 `-tls_server_name`（亦支援於 `npc.conf` 的 `[common]` 設定）。*（註：為維持對 `npc 0.26.x` 向下相容，網橋控制握手、`secret`/`p2p` 訪客端與 SOCKS5 UDP 封裝維持 `0.26.x` 協定行為。）*
+> 4. 在不可信網路上使用 `crypt=true` 加密隧道時，建議配置 `bridge_tls_cert_file`/`bridge_tls_key_file` 並於客戶端加上 `-tls_ca` 與 `-tls_server_name`（亦支援於 `npc.conf` 的 `[common]` 設定）。*（註：為維持對 `npc 0.26.x` 向下相容，網橋控制握手、SOCKS5 UDP `udp5`、`file` 模式、`p2p` 傳輸與 `secret` 訪客端到伺服器端維持 `0.26.x` 未加密協定行為。）*
 
 ### 3. 連線客戶端（`npc`）
 
@@ -105,7 +105,7 @@ docker run -d --name npc --restart unless-stopped \
 
 ## 監控與開發構建
 
-- **健康與指標端點**：`/healthz` 提供 JSON 存活與連線數狀態；`/metrics` 提供 Prometheus 格式指標（需設定 `metrics_enabled=true` 或通過管理員／API 認證）。
+- **健康與指標端點**：`/healthz` 對未鑑權探針回傳精簡 `{"status":"ok"}`（放行本機回環 HTTP 探針），通過管理員／API 認證才顯示版本與數量統計；`/metrics` 提供 Prometheus 格式指標（需設定 `metrics_enabled=true` 或通過管理員／API 認證）。
 - **原始碼編譯與測試（需 Go 1.27+）**：
 
 ```bash

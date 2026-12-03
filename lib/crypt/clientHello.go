@@ -1,8 +1,83 @@
 package crypt
 
 import (
+	"encoding/binary"
+	"io"
+	"net"
 	"strings"
 )
+
+// ReadClientHelloSNI reads up to 4 TLS Handshake records (total payload <= 16KB)
+// from c (after optional pre-read prefix bytes), reassembling fragmented multi-record
+// ClientHello messages, and returns the SNI hostname alongside all raw bytes read.
+func ReadClientHelloSNI(c net.Conn, prefix ...byte) (string, []byte, bool) {
+	const (
+		maxTLSRecordBytes = 16384
+		maxRecords        = 4
+	)
+	var rawAll []byte
+	var handshakeAll []byte
+	remPrefix := prefix
+
+	readExact := func(dst []byte) error {
+		off := 0
+		if len(remPrefix) > 0 {
+			n := copy(dst, remPrefix)
+			remPrefix = remPrefix[n:]
+			off += n
+		}
+		if off < len(dst) {
+			_, err := io.ReadFull(c, dst[off:])
+			return err
+		}
+		return nil
+	}
+
+	for rec := 0; rec < maxRecords; rec++ {
+		var hdr [5]byte
+		if err := readExact(hdr[:]); err != nil {
+			if len(rawAll) == 0 && len(remPrefix) > 0 {
+				rawAll = append(rawAll, remPrefix...)
+			}
+			return "", rawAll, false
+		}
+		if hdr[0] != 0x16 {
+			rawAll = append(rawAll, hdr[:]...)
+			return "", rawAll, false
+		}
+		recLen := int(binary.BigEndian.Uint16(hdr[3:5]))
+		if recLen <= 0 || len(handshakeAll)+recLen > maxTLSRecordBytes {
+			rawAll = append(rawAll, hdr[:]...)
+			return "", rawAll, false
+		}
+		payload := make([]byte, recLen)
+		if err := readExact(payload); err != nil {
+			rawAll = append(rawAll, hdr[:]...)
+			return "", rawAll, false
+		}
+		rawAll = append(rawAll, hdr[:]...)
+		rawAll = append(rawAll, payload...)
+		handshakeAll = append(handshakeAll, payload...)
+
+		if handshakeAll[0] != 1 {
+			return "", rawAll, false
+		}
+		if len(handshakeAll) >= 4 {
+			msgLen := int(handshakeAll[1])<<16 | int(handshakeAll[2])<<8 | int(handshakeAll[3])
+			if msgLen <= 0 || 4+msgLen > maxTLSRecordBytes {
+				return "", rawAll, false
+			}
+			if len(handshakeAll) >= 4+msgLen {
+				hello := new(ClientHelloMsg)
+				if hello.Unmarshal(append([]byte(nil), handshakeAll...)) {
+					return hello.GetServerName(), rawAll, true
+				}
+				return "", rawAll, false
+			}
+		}
+	}
+	return "", rawAll, false
+}
 
 type CurveID uint16
 type SignatureScheme uint16

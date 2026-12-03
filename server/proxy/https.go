@@ -2,9 +2,7 @@ package proxy
 
 import (
 	"crypto/tls"
-	"encoding/binary"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,10 +17,6 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
-)
-
-const (
-	maxTLSRecordLen = 16384 // RFC 8446 max TLS record payload size
 )
 
 type cachedCert struct {
@@ -192,35 +186,17 @@ func (https *HttpsServer) handleHttps(c net.Conn) {
 	_ = https.DealClient(conn.NewConn(c), hClient, targetAddr, rb, common.CONN_TCP, nil, hFlow, localProxy)
 }
 
-// GetServerNameFromClientHello safely reads a complete TLS ClientHello record with a read deadline.
+// GetServerNameFromClientHello safely reads a complete TLS ClientHello (including
+// multi-record fragments) with a bounded read deadline.
 func GetServerNameFromClientHello(c net.Conn) (string, []byte) {
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	defer c.SetReadDeadline(time.Time{})
 
-	var header [5]byte
-	if _, err := io.ReadFull(c, header[:]); err != nil {
-		return "", nil
-	}
-	// TLS record type 0x16 = Handshake
-	if header[0] != 0x16 {
-		return "", nil
-	}
-	recLen := int(binary.BigEndian.Uint16(header[3:5]))
-	if recLen < 42 || recLen > maxTLSRecordLen {
-		return "", nil
-	}
-	raw := make([]byte, 5+recLen)
-	copy(raw[:5], header[:])
-	if _, err := io.ReadFull(c, raw[5:]); err != nil {
-		return "", nil
-	}
-
-	payloadCopy := append([]byte(nil), raw[5:]...)
-	clientHello := new(crypt.ClientHelloMsg)
-	if !clientHello.Unmarshal(payloadCopy) {
+	sni, raw, ok := crypt.ReadClientHelloSNI(c)
+	if !ok {
 		return "", raw
 	}
-	return clientHello.GetServerName(), raw
+	return sni, raw
 }
 
 func buildHttpsRequest(hostName string) *http.Request {

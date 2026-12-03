@@ -38,6 +38,7 @@ var (
 	password       = flag.String("password", "", "p2p password flag")
 	target         = flag.String("target", "", "p2p target")
 	localType      = flag.String("local_type", "p2p", "p2p target")
+	localIP        = flag.String("local_ip", "127.0.0.1", "local p2p/secret listening address")
 	logPath        = flag.String("log_path", "", "npc log path")
 	debug          = flag.Bool("debug", true, "npc debug")
 	pprofAddr      = flag.String("pprof", "", "PProf debug addr (ip:port)")
@@ -277,6 +278,7 @@ func run() {
 		commonConfig.DisconnectTime = *disconnectTime
 		localServer := new(config.LocalServer)
 		localServer.Type = *localType
+		localServer.Ip = *localIP
 		localServer.Password = *password
 		localServer.Target = *target
 		localServer.Port = *localPort

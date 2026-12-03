@@ -80,7 +80,10 @@ func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
 		logs.Warn("tcp port %d ,client id %d,task id %d connect error %s", s.Task.Port, s.Task.Client.Id, s.Task.Id, err.Error())
 		return err
 	}
-	return s.DealClient(c, s.Task.Client, targetAddr, nil, common.CONN_TCP, nil, s.Task.Flow, s.Task.Target.LocalProxy)
+	s.Task.Target.RLock()
+	localProxy := s.Task.Target.LocalProxy
+	s.Task.Target.RUnlock()
+	return s.DealClient(c, s.Task.Client, targetAddr, nil, common.CONN_TCP, nil, s.Task.Flow, localProxy)
 }
 
 func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
@@ -93,9 +96,18 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	var authUser, authPass string
-	if s.Task.Client != nil && s.Task.Client.Cnf != nil {
-		authUser = s.Task.Client.Cnf.U
-		authPass = s.Task.Client.Cnf.P
+	s.Task.RLock()
+	taskClient := s.Task.Client
+	taskTarget := s.Task.Target
+	taskFlow := s.Task.Flow
+	s.Task.RUnlock()
+	if taskClient != nil {
+		taskClient.RLock()
+		if taskClient.Cnf != nil {
+			authUser = taskClient.Cnf.U
+			authPass = taskClient.Cnf.P
+		}
+		taskClient.RUnlock()
 	}
 	if err := s.BaseServer.Auth(r, c, authUser, authPass); err != nil {
 		return err
@@ -107,6 +119,11 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 			_, _ = c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
 		}
 	}
-	localProxy := s.Task.Target != nil && s.Task.Target.LocalProxy
-	return s.DealClient(c, s.Task.Client, addr, rb, common.CONN_TCP, onConnected, s.Task.Flow, localProxy)
+	var localProxy bool
+	if taskTarget != nil {
+		taskTarget.RLock()
+		localProxy = taskTarget.LocalProxy
+		taskTarget.RUnlock()
+	}
+	return s.DealClient(c, taskClient, addr, rb, common.CONN_TCP, onConnected, taskFlow, localProxy)
 }

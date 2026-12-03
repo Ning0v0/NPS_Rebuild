@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"net/http"
 	"strings"
 	"sync/atomic"
 
@@ -280,6 +281,7 @@ func (s *ClientController) Edit() {
 	}
 	if hashedPass != "" {
 		c.WebPassword = hashedPass
+		c.BumpSessionEpoch()
 	}
 	if c.Rate == nil || c.RateLimit != oldRateLimit {
 		oldRate = c.Rate
@@ -301,6 +303,11 @@ func (s *ClientController) Edit() {
 }
 
 func (s *ClientController) ChangeStatus() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	if !s.isAdmin() {
 		s.abortForbidden("forbidden")
 		return
@@ -312,6 +319,7 @@ func (s *ClientController) ChangeStatus() {
 		client.Status = newStatus
 		client.Unlock()
 		if !newStatus {
+			client.BumpSessionEpoch()
 			server.DelClientConnect(client.Id)
 		}
 		file.GetDb().JsonDb.StoreClientsToJsonFile()
@@ -322,11 +330,19 @@ func (s *ClientController) ChangeStatus() {
 }
 
 func (s *ClientController) Del() {
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		s.ajaxErr("method not allowed")
+		return
+	}
 	if !s.isAdmin() {
 		s.abortForbidden("forbidden")
 		return
 	}
 	id := s.getIntNoErr("id")
+	if cl, err := file.GetDb().GetClient(id); err == nil && cl != nil {
+		cl.BumpSessionEpoch()
+	}
 	if err := file.GetDb().DelClient(id); err != nil {
 		s.ajaxErr("delete error")
 		return

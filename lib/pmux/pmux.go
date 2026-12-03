@@ -5,7 +5,6 @@ package pmux
 import (
 	"bufio"
 	"bytes"
-	"encoding/binary"
 	"io"
 	"net"
 	"strconv"
@@ -33,6 +32,8 @@ const (
 	ACCEPT_TIME_OUT    = 10 * time.Second
 	maxPmuxHeaderLines = 100
 	maxPmuxHeaderBytes = 16 << 10
+	maxPmuxGlobalConns = 2048
+	maxPmuxPerIPConns  = 32
 )
 
 type PortMux struct {
@@ -49,6 +50,9 @@ type PortMux struct {
 	httpConn    chan *PortConn
 	httpsConn   chan *PortConn
 	managerConn chan *PortConn
+	sem         chan struct{}
+	ipMu        sync.Mutex
+	ipConns     map[string]int
 }
 
 func NewPortMux(port int, managerHost string) *PortMux {
@@ -67,9 +71,34 @@ func NewPortMuxWithServices(port int, managerHost string, hasHTTP, hasHTTPS, has
 		httpConn:    make(chan *PortConn),
 		httpsConn:   make(chan *PortConn),
 		managerConn: make(chan *PortConn),
+		sem:         make(chan struct{}, maxPmuxGlobalConns),
+		ipConns:     make(map[string]int),
 	}
 	_ = pMux.Start()
 	return pMux
+}
+
+func (pMux *PortMux) acquireIPSlot(ip string) bool {
+	pMux.ipMu.Lock()
+	defer pMux.ipMu.Unlock()
+	if pMux.ipConns == nil {
+		pMux.ipConns = make(map[string]int)
+	}
+	if pMux.ipConns[ip] >= maxPmuxPerIPConns {
+		return false
+	}
+	pMux.ipConns[ip]++
+	return true
+}
+
+func (pMux *PortMux) releaseIPSlot(ip string) {
+	pMux.ipMu.Lock()
+	if cur := pMux.ipConns[ip]; cur <= 1 {
+		delete(pMux.ipConns, ip)
+	} else {
+		pMux.ipConns[ip] = cur - 1
+	}
+	pMux.ipMu.Unlock()
 }
 
 func (pMux *PortMux) Start() error {
@@ -106,7 +135,34 @@ func (pMux *PortMux) Start() error {
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
-			go pMux.process(conn)
+			ip := ""
+			if ra := conn.RemoteAddr(); ra != nil {
+				ip = common.GetIpByAddr(ra.String())
+			}
+			if !pMux.acquireIPSlot(ip) {
+				_ = conn.Close()
+				continue
+			}
+			if pMux.sem != nil {
+				select {
+				case pMux.sem <- struct{}{}:
+					go func(c net.Conn, remoteIP string) {
+						defer func() {
+							<-pMux.sem
+							pMux.releaseIPSlot(remoteIP)
+						}()
+						pMux.process(c)
+					}(conn, ip)
+				default:
+					pMux.releaseIPSlot(ip)
+					_ = conn.Close()
+				}
+			} else {
+				go func(c net.Conn, remoteIP string) {
+					defer pMux.releaseIPSlot(remoteIP)
+					pMux.process(c)
+				}(conn, ip)
+			}
 		}
 	}()
 	return nil
@@ -176,47 +232,19 @@ func (pMux *PortMux) process(conn net.Conn) {
 		ch = pMux.clientConn
 	default: // TLS (HTTPS domain proxy OR TLS Web management) or other
 		if buf[0] == 0x16 {
-			var remHdr [2]byte
-			if _, hdrErr := io.ReadFull(conn, remHdr[:]); hdrErr != nil {
+			sni, raw, ok := crypt.ReadClientHelloSNI(conn, buf...)
+			if len(raw) == 0 {
 				_ = conn.Close()
 				return
 			}
-			recLen := int(binary.BigEndian.Uint16(remHdr[:]))
-			const maxTLSRecordLen = 16384
-			if recLen >= 42 && recLen <= maxTLSRecordLen {
-				raw := make([]byte, 5+recLen)
-				copy(raw[:3], buf)
-				copy(raw[3:5], remHdr[:])
-				if _, bodyErr := io.ReadFull(conn, raw[5:]); bodyErr != nil {
-					_ = conn.Close()
-					return
-				}
-				payloadCopy := append([]byte(nil), raw[5:]...)
-				hello := new(crypt.ClientHelloMsg)
-				var sni string
-				if hello.Unmarshal(payloadCopy) {
-					sni = hello.GetServerName()
-				}
-				mgrHost := common.GetIpByAddr(pMux.managerHost)
-				if pMux.hasWeb && (!pMux.hasHTTPS || (mgrHost != "" && sni != "" && strings.EqualFold(sni, mgrHost))) {
-					ch = pMux.managerConn
-				} else {
-					ch = pMux.httpsConn
-				}
-				rs = raw
-				readMore = false
+			mgrHost := common.GetIpByAddr(pMux.managerHost)
+			if pMux.hasWeb && (!pMux.hasHTTPS || (ok && mgrHost != "" && sni != "" && strings.EqualFold(sni, mgrHost))) {
+				ch = pMux.managerConn
 			} else {
-				raw := make([]byte, 5)
-				copy(raw[:3], buf)
-				copy(raw[3:5], remHdr[:])
-				rs = raw
-				readMore = true
-				if pMux.hasWeb && !pMux.hasHTTPS {
-					ch = pMux.managerConn
-				} else {
-					ch = pMux.httpsConn
-				}
+				ch = pMux.httpsConn
 			}
+			rs = raw
+			readMore = !ok
 		} else {
 			readMore = true
 			if pMux.hasWeb && !pMux.hasHTTPS {

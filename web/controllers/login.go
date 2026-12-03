@@ -139,6 +139,7 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 	var isAdmin bool
 	var loginClientID int
 	var loginUsername string
+	var loginClientEpoch uint64
 	if !explicit {
 		if cfgUser == "" && cfgPass == "" {
 			isAdmin = true
@@ -180,6 +181,7 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 				isAdmin = false
 				loginClientID = cid
 				loginUsername = webUser
+				loginClientEpoch = v.GetSessionEpoch()
 				return false
 			}
 			return true
@@ -195,10 +197,12 @@ func (self *LoginController) doLogin(username, password string, explicit bool) b
 			_ = self.SetSession("adminEpoch", currentAdminSessionEpoch())
 			_ = self.DelSession("clientId")
 			_ = self.DelSession("username")
+			_ = self.DelSession("clientEpoch")
 		} else {
 			_ = self.DelSession("adminEpoch")
 			_ = self.SetSession("clientId", loginClientID)
 			_ = self.SetSession("username", loginUsername)
+			_ = self.SetSession("clientEpoch", loginClientEpoch)
 		}
 		_ = self.SetSession("csrf_token", crypt.GetRandomString(32))
 		loginFailLimiter.Clear(ip)

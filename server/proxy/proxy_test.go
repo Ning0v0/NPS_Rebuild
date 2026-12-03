@@ -868,3 +868,99 @@ func TestHTTPCacheAcceptEncodingIsolationAndVaryCheck(t *testing.T) {
 		t.Fatalf("Vary: Origin leaked cached origin response: %q", rrO2.Body.String())
 	}
 }
+
+func TestP2PServerNonBlockingAsyncWaitersAndCacheDirectivesAndMultiRecordSNI(t *testing.T) {
+	// 1. P2PServer: 70 unpaired VISITOR calls must NOT block 64 dispatch workers from handling PROVIDER
+	db := file.InitDbForTest(t.TempDir())
+	c := &file.Client{Id: 80, VerifyKey: "vk-p2p-80", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = db.NewClient(c)
+	defer func() { _ = db.DelClient(c.Id) }()
+
+	p2pKey := "p2p-async-test-pw"
+	_ = db.NewTask(&file.Tunnel{
+		Id:       80,
+		Mode:     "p2p",
+		Status:   true,
+		Password: p2pKey,
+		Client:   c,
+		Target:   &file.Target{TargetStr: "127.0.0.1:22"},
+	})
+
+	p2pSrv := NewP2PServer(0)
+	defer p2pSrv.Close()
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	p2pSrv.listenerMu.Lock()
+	p2pSrv.listener = l
+	p2pSrv.listenerMu.Unlock()
+
+	visConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("vis udp: %v", err)
+	}
+	defer visConn.Close()
+	provConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("prov udp: %v", err)
+	}
+	defer provConn.Close()
+
+	md5Pwd := crypt.Md5(p2pKey)
+	for i := 0; i < 70; i++ {
+		p2pSrv.handleP2P(visConn.LocalAddr().(*net.UDPAddr), md5Pwd+"*#*p2pv")
+	}
+	// If workers were blocked, handleP2P(provider) would stall; here it notifies async waiter immediately!
+	p2pSrv.handleP2P(provConn.LocalAddr().(*net.UDPAddr), md5Pwd+"*#*p2pp")
+
+	_ = visConn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 128)
+	n, _, err := visConn.ReadFromUDP(buf)
+	if err != nil || string(buf[:n]) != provConn.LocalAddr().String() {
+		t.Fatalf("expected async P2P exchange %q, got %q (err=%v)", provConn.LocalAddr().String(), string(buf[:n]), err)
+	}
+
+	// 2. isCacheableResponse rejects max-age=0, s-maxage=0, must-revalidate, and expired Expires (Finding #11)
+	if isCacheableResponse(&http.Response{StatusCode: 200, Header: http.Header{"Cache-Control": {"public, max-age=0"}}, Body: http.NoBody}) {
+		t.Fatal("max-age=0 must not be cacheable")
+	}
+	if isCacheableResponse(&http.Response{StatusCode: 200, Header: http.Header{"Cache-Control": {"must-revalidate"}}, Body: http.NoBody}) {
+		t.Fatal("must-revalidate must not be cacheable")
+	}
+	if isCacheableResponse(&http.Response{StatusCode: 200, Header: http.Header{"Expires": {"Wed, 21 Oct 2015 07:28:00 GMT"}}, Body: http.NoBody}) {
+		t.Fatal("expired Expires header must not be cacheable")
+	}
+
+	// 3. Multi-record fragmented TLS ClientHello SNI extraction (Finding #12)
+	s1, s2 := net.Pipe()
+	defer s1.Close()
+	defer s2.Close()
+	// Capture a real ClientHello emitted by crypto/tls and split it into 2 TLS Handshake records
+	cap1, cap2 := net.Pipe()
+	go func() {
+		tc := tls.Client(cap1, &tls.Config{ServerName: "multi.record.example", InsecureSkipVerify: true})
+		_ = tc.Handshake()
+		_ = cap1.Close()
+	}()
+	var recHdr [5]byte
+	_, _ = io.ReadFull(cap2, recHdr[:])
+	recLen := int(recHdr[3])<<8 | int(recHdr[4])
+	payload := make([]byte, recLen)
+	_, _ = io.ReadFull(cap2, payload)
+	_ = cap2.Close()
+
+	splitAt := len(payload) / 2
+	part1 := payload[:splitAt]
+	part2 := payload[splitAt:]
+	go func() {
+		r1 := append([]byte{0x16, recHdr[1], recHdr[2], byte(len(part1) >> 8), byte(len(part1))}, part1...)
+		r2 := append([]byte{0x16, recHdr[1], recHdr[2], byte(len(part2) >> 8), byte(len(part2))}, part2...)
+		_, _ = s1.Write(r1)
+		_, _ = s1.Write(r2)
+	}()
+	gotSNI, rawRead := GetServerNameFromClientHello(s2)
+	if gotSNI != "multi.record.example" || len(rawRead) != 5+len(part1)+5+len(part2) {
+		t.Fatalf("multi-record SNI failed: got %q rawLen=%d", gotSNI, len(rawRead))
+	}
+}

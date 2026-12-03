@@ -257,12 +257,12 @@ func (s *Bridge) verifySuccess(c *conn.Conn) {
 }
 
 func (s *Bridge) cliProcess(c *conn.Conn) {
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	if s.isBridgeIPBlocked(c.Conn.RemoteAddr().String()) {
 		logs.Warn("bridge auth rate limit exceeded for %s", c.Conn.RemoteAddr())
 		s.verifyError(c)
 		return
 	}
-	c.SetReadDeadlineBySecond(10)
 	//read test flag
 	if _, err := c.GetShortContent(3); err != nil {
 		logs.Info("The client %s connect error", c.Conn.RemoteAddr(), err.Error())
@@ -284,8 +284,11 @@ func (s *Bridge) cliProcess(c *conn.Conn) {
 		return
 	}
 	//write server version to client
-	_, _ = c.Write([]byte(crypt.Md5(version.GetVersion())))
-	c.SetReadDeadlineBySecond(5)
+	if _, err := c.Write([]byte(crypt.Md5(version.GetVersion()))); err != nil {
+		_ = c.Close()
+		return
+	}
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	var buf []byte
 	//get vKey from client
 	if buf, err = c.GetShortContent(32); err != nil {
@@ -451,7 +454,7 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 				taskMode = t.Mode
 				t.RUnlock()
 			}
-			if t == nil || taskClient == nil || !taskStatus || taskMode != "secret" {
+			if t == nil || taskClient == nil || !taskStatus || (taskMode != "secret" && taskMode != "p2p") {
 				s.recordSecretAuthFail(c.Conn.RemoteAddr().String())
 				_ = c.Close()
 				return

@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"net"
@@ -25,9 +26,16 @@ const (
 	maxAPIAuthFailsMin  = 20
 )
 
+type nonceEntry struct {
+	nonce string
+	exp   time.Time
+	elem  *list.Element
+}
+
 var (
 	hmacReplayMu      sync.Mutex
-	hmacReplayNonces  = make(map[string]time.Time)
+	hmacReplayNonces  = make(map[string]*nonceEntry)
+	hmacReplayOrder   = list.New()
 	adminSessionEpoch atomic.Uint64
 	apiAuthLimiter    = common.NewIPRateLimiter(maxAPIAuthFailsMin, time.Minute, 10000)
 )
@@ -47,18 +55,27 @@ func bumpAdminSessionEpoch() {
 func consumeHMACNonce(nonce string, now time.Time) bool {
 	hmacReplayMu.Lock()
 	defer hmacReplayMu.Unlock()
-	for k, exp := range hmacReplayNonces {
-		if now.After(exp) {
-			delete(hmacReplayNonces, k)
+	for hmacReplayOrder.Len() > 0 {
+		front := hmacReplayOrder.Front()
+		rec := front.Value.(*nonceEntry)
+		if !now.After(rec.exp) {
+			break
 		}
+		hmacReplayOrder.Remove(front)
+		delete(hmacReplayNonces, rec.nonce)
 	}
 	if _, seen := hmacReplayNonces[nonce]; seen {
 		return false
 	}
-	if len(hmacReplayNonces) >= maxHmacReplayNonces {
-		return false
+	for len(hmacReplayNonces) >= maxHmacReplayNonces && hmacReplayOrder.Len() > 0 {
+		front := hmacReplayOrder.Front()
+		rec := front.Value.(*nonceEntry)
+		hmacReplayOrder.Remove(front)
+		delete(hmacReplayNonces, rec.nonce)
 	}
-	hmacReplayNonces[nonce] = now.Add(hmacReplayTTL)
+	rec := &nonceEntry{nonce: nonce, exp: now.Add(hmacReplayTTL)}
+	rec.elem = hmacReplayOrder.PushBack(rec)
+	hmacReplayNonces[nonce] = rec
 	return true
 }
 
@@ -72,8 +89,21 @@ type BaseController struct {
 	hasClientID     bool
 }
 
+func isLegacyMD5APIAllowed() bool {
+	b, err := beego.AppConfig.Bool("allow_legacy_md5_api")
+	return err == nil && b
+}
+
+func isHMACNonceRequired() bool {
+	raw := strings.TrimSpace(beego.AppConfig.DefaultString("hmac_require_nonce", ""))
+	if raw == "" {
+		return true
+	}
+	return !strings.EqualFold(raw, "false") && raw != "0"
+}
+
 func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) bool {
-	if configKey == "" || md5Key == "" {
+	if !isLegacyMD5APIAllowed() || configKey == "" || md5Key == "" {
 		return false
 	}
 	diff := now - int64(timestamp)
@@ -85,9 +115,8 @@ func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) b
 }
 
 // isValidHMACAPIAuth verifies modern header-based HMAC-SHA256 request signatures:
-//   - Standard:  HMAC-SHA256(auth_key, timestamp + "\n" + METHOD + "\n" + path)
-//   - With X-NPS-Nonce: HMAC-SHA256(auth_key, timestamp + "\n" + nonce + "\n" + METHOD + "\n" + path)
-//   - With X-NPS-Body-SHA256: appends "\n" + body_sha256 and verifies body digest matches actual payload.
+//   - With X-NPS-Nonce (mandatory unless hmac_require_nonce=false): HMAC-SHA256(auth_key, timestamp + "\n" + nonce + "\n" + METHOD + "\n" + path)
+//   - Optional X-NPS-Body-SHA256: appends "\n" + body_sha256 and verifies body digest matches actual payload.
 func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []byte, method, reqPath, configKey string, now int64) bool {
 	if configKey == "" || sig == "" || tsHeader == "" {
 		return false
@@ -101,6 +130,9 @@ func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []b
 		return false
 	}
 	nonce = strings.TrimSpace(nonce)
+	if isHMACNonceRequired() && nonce == "" {
+		return false
+	}
 	if len(nonce) > 128 {
 		return false
 	}
@@ -262,13 +294,15 @@ func IsAllowedRedirectHost(host string) bool {
 		if strings.EqualFold(hostname, webHost) {
 			return true
 		}
-		// Still permit direct IP access (e.g. https://<server-ip>:8080)
+		// Permit direct IP access (e.g. https://<server-ip>:8080)
 		if net.ParseIP(hostname) != nil {
 			return true
 		}
 		return false
 	}
-	return true
+	// When web_host is left at sample "a.o.com" or empty, only permit literal IPs (and localhost/loopback above)
+	// so unconfigured domains cannot be used for Host-header open redirects.
+	return net.ParseIP(hostname) != nil
 }
 
 // IsLoopbackHealthProbe reports whether r is a plain local healthcheck to /healthz.
@@ -385,6 +419,13 @@ func (s *BaseController) Prepare() {
 		if !isAdmin {
 			clientID, ok := s.GetSession("clientId").(int)
 			if !ok || clientID <= 0 {
+				safeDestroySession(&s.Controller)
+				s.abortUnauthorized()
+				return
+			}
+			cli, cliErr := file.GetDb().GetClient(clientID)
+			sessEpoch, epochOK := s.GetSession("clientEpoch").(uint64)
+			if cliErr != nil || cli == nil || !cli.IsActive() || !epochOK || sessEpoch != cli.GetSessionEpoch() {
 				safeDestroySession(&s.Controller)
 				s.abortUnauthorized()
 				return

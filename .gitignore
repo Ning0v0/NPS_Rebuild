@@ -14,3 +14,5 @@ coverage.txt
 *.h
 conf/web.pem
 conf/web.key
+conf/server.pem
+conf/server.key

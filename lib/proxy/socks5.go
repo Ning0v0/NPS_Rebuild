@@ -158,7 +158,12 @@ func (s *Sock5ModeServer) doConnect(c net.Conn, command uint8) {
 	if command == associateMethod {
 		ltype = common.CONN_UDP
 	}
-	localProxy := s.Task.Target != nil && s.Task.Target.LocalProxy
+	var localProxy bool
+	if s.Task.Target != nil {
+		s.Task.Target.RLock()
+		localProxy = s.Task.Target.LocalProxy
+		s.Task.Target.RUnlock()
+	}
 	_ = s.DealClient(conn.NewConn(c), s.Task.Client, addr, nil, ltype, func() {
 		s.sendReply(c, Succeeded)
 	}, s.Task.Flow, localProxy)
