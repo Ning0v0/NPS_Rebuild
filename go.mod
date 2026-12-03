@@ -11,7 +11,7 @@ require (
 	github.com/panjf2000/ants/v2 v2.12.1
 	github.com/pkg/errors v0.9.1
 	github.com/shirou/gopsutil/v3 v3.24.5
-	github.com/xtaci/kcp-go/v5 v5.6.73
+	github.com/xtaci/kcp-go/v5 v5.6.73 // pinned to avoid unaligned atomic.SwapInt64 panic in fecEncoder.encode on 32-bit architectures (present in v5.7.10-v5.7.11)
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 )
