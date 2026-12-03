@@ -13,9 +13,9 @@ type Rate struct {
 	bucketSurplusSize int64
 	bucketAddSize     int64
 	consumedBytes     int64
+	NowRate           int64
 	stopChan          chan struct{}
 	stopOnce          sync.Once
-	NowRate           int64
 }
 
 // MarshalJSON serializes NowRate using atomic load so concurrent JSON encoding is race-free.

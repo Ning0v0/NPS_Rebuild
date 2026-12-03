@@ -41,6 +41,17 @@ func getServerStopCh() <-chan struct{} {
 	return serverStopCh
 }
 
+// ResetStopSignal ensures the package-level server stop channel is open before restarting bridge loops.
+func ResetStopSignal() {
+	stopMu.Lock()
+	select {
+	case <-serverStopCh:
+		serverStopCh = make(chan struct{})
+	default:
+	}
+	stopMu.Unlock()
+}
+
 // Shutdown gracefully closes the bridge, all running proxy services, and flushes state to disk.
 func Shutdown() {
 	stopMu.Lock()
@@ -164,13 +175,7 @@ func DealBridgeTask() {
 
 // StartNewServer starts bridge, p2p listeners, and main proxy mode.
 func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeDisconnect int) {
-	stopMu.Lock()
-	select {
-	case <-serverStopCh:
-		serverStopCh = make(chan struct{})
-	default:
-	}
-	stopMu.Unlock()
+	ResetStopSignal()
 
 	Bridge = bridge.NewTunnel(bridgePort, bridgeType, common.GetBoolByStr(beego.AppConfig.DefaultString("ip_limit", "")), &RunList, bridgeDisconnect)
 	go func() {

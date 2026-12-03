@@ -7,7 +7,7 @@ on:
     branches: [ master, main, dev ]
 
 jobs:
-  test-and-build:
+  vet-and-vuln:
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -30,17 +30,345 @@ jobs:
 
       - name: Verify cross-platform builds
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/nps
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./cmd/npc
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/npc
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/npc
-          rm -f nps npc npc.exe
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/nps
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/npc
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -o /dev/null ./cmd/nps
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -o /dev/null ./cmd/npc
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/npc
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/npc
 
       - name: Run go vet
         run: make vet
 
-      - name: Run tests
-        run: go test -race -timeout=2m ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
-
       - name: Vulnerability scan (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+
+  test-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run tests with race detector
+        run: go test -race -count=1 -timeout=3m ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+
+      - name: Run 32-bit tests (GOARCH=386)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          GOARCH: '386'
+          CGO_ENABLED: '0'
+        run: go test -count=1 -timeout=3m ./bridge/... ./client/... ./lib/... ./server/... ./web/...
+
+  qemu-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Install QEMU user-mode emulators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+
+      - name: Cross-build multi-arch binaries and native nps
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qemu-smoke/conf
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/qemu-smoke/nps ./cmd/nps
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/qemu-smoke/nps_arm64 ./cmd/nps
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/qemu-smoke/npc_arm64 ./cmd/npc
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -o /tmp/qemu-smoke/nps_armv7 ./cmd/nps
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -o /tmp/qemu-smoke/npc_armv7 ./cmd/npc
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -trimpath -o /tmp/qemu-smoke/nps_386 ./cmd/nps
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -trimpath -o /tmp/qemu-smoke/npc_386 ./cmd/npc
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle go build -trimpath -o /tmp/qemu-smoke/nps_mipsle ./cmd/nps
+          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle go build -trimpath -o /tmp/qemu-smoke/npc_mipsle ./cmd/npc
+
+      - name: Verify -version under QEMU across all 4 architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp/qemu-smoke
+          for spec in \
+            "qemu-aarch64-static nps_arm64 npc_arm64" \
+            "qemu-arm-static nps_armv7 npc_armv7" \
+            "qemu-i386-static nps_386 npc_386" \
+            "qemu-mipsel-static nps_mipsle npc_mipsle"; do
+            read -r emu nps_bin npc_bin <<< "$spec"
+            echo "Checking $emu ./$nps_bin -version"
+            "$emu" "./$nps_bin" -version | grep -F "Core version: 0.26.0"
+            echo "Checking $emu ./$npc_bin -version"
+            "$emu" "./$npc_bin" -version | grep -F "Core version: 0.26.0"
+          done
+
+      - name: Smoke test emulated linux/arm64 and linux/armv7 npc against amd64 nps
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_DIR="/tmp/qemu-smoke"
+          cp -r web "$SMOKE_DIR/web"
+
+          cat > "$SMOKE_DIR/conf/nps.conf" << 'EOF'
+          appname = nps
+          runmode = pro
+          bridge_type = tcp
+          bridge_ip = 127.0.0.1
+          bridge_port = 18024
+          http_proxy_port = 0
+          https_proxy_port = 0
+          web_ip = 127.0.0.1
+          web_port = 18080
+          web_username = admin
+          web_password = smoke-only-password
+          web_open_ssl = true
+          web_cert_file = conf/web.pem
+          web_key_file = conf/web.key
+          auth_crypt_key = 9f8e7d6c5b4a3210
+          log_level = 6
+          EOF
+
+          echo '[{"Id":1,"VerifyKey":"qemu-smoke-vkey","Status":true,"ConfigConnAllow":true,"Cnf":{"Crypt":true,"Compress":false},"Flow":{}}]' > "$SMOKE_DIR/conf/clients.json"
+          echo '[{"Id":1,"Port":18025,"ServerIp":"127.0.0.1","Mode":"tcp","Status":true,"Client":{"Id":1},"Target":{"TargetStr":"127.0.0.1:18026"},"Flow":{}}]' > "$SMOKE_DIR/conf/tasks.json"
+          echo '[]' > "$SMOKE_DIR/conf/hosts.json"
+
+          ECHO_PID=""
+          NPS_PID=""
+          NPC_PID=""
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "=== nps.log ==="
+              cat "$SMOKE_DIR/nps.log" 2>/dev/null || true
+              echo "=== npc_arm64.log ==="
+              cat "$SMOKE_DIR/npc_arm64.log" 2>/dev/null || true
+              echo "=== npc_armv7.log ==="
+              cat "$SMOKE_DIR/npc_armv7.log" 2>/dev/null || true
+            fi
+            if [ -n "$NPC_PID" ]; then kill -TERM "$NPC_PID" 2>/dev/null || true; fi
+            if [ -n "$NPS_PID" ]; then kill -TERM "$NPS_PID" 2>/dev/null || true; fi
+            if [ -n "$ECHO_PID" ]; then kill -TERM "$ECHO_PID" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+
+          python3 -u -c '
+          import socket, threading
+          s = socket.socket()
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(("127.0.0.1", 18026))
+          s.listen(16)
+          def handle(c):
+              with c:
+                  while True:
+                      d = c.recv(4096)
+                      if not d: break
+                      c.sendall(d)
+          while True:
+              c, _ = s.accept()
+              threading.Thread(target=handle, args=(c,), daemon=True).start()
+          ' &
+          ECHO_PID=$!
+
+          "$SMOKE_DIR/nps" -log=stdout > "$SMOKE_DIR/nps.log" 2>&1 &
+          NPS_PID=$!
+
+          for i in $(seq 1 60); do
+            if curl -ksS https://127.0.0.1:18080/healthz | grep -F '{"status":"ok"}'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -ksS https://127.0.0.1:18080/healthz | grep -F '{"status":"ok"}'
+
+          for pair in "qemu-aarch64-static npc_arm64" "qemu-arm-static npc_armv7"; do
+            read -r emu npc_bin <<< "$pair"
+            "$emu" "$SMOKE_DIR/$npc_bin" -server=127.0.0.1:18024 -vkey=qemu-smoke-vkey -type=tcp > "$SMOKE_DIR/${npc_bin}.log" 2>&1 &
+            NPC_PID=$!
+
+            python3 - "$npc_bin" << 'PY'
+          import socket, sys, time
+          payload = f"hello-qemu-{sys.argv[1]}".encode()
+          deadline = time.time() + 20.0
+          last_err = None
+          while time.time() < deadline:
+              try:
+                  with socket.create_connection(("127.0.0.1", 18025), timeout=2.0) as s:
+                      s.settimeout(3.0)
+                      s.sendall(payload)
+                      buf = b""
+                      while len(buf) < len(payload):
+                          chunk = s.recv(len(payload) - len(buf))
+                          if not chunk:
+                              raise EOFError("closed before full echo")
+                          buf += chunk
+                      if buf == payload:
+                          print(f"Verified QEMU tunnel roundtrip for {sys.argv[1]}")
+                          sys.exit(0)
+              except Exception as exc:
+                  last_err = exc
+              time.sleep(0.25)
+          print(f"QEMU tunnel roundtrip failed for {sys.argv[1]}: {last_err}", file=sys.stderr)
+          sys.exit(1)
+          PY
+
+            kill -TERM "$NPC_PID"
+            wait "$NPC_PID"
+            NPC_PID=""
+          done
+
+          kill -TERM "$NPS_PID"
+          wait "$NPS_PID" || true
+          NPS_PID=""
+
+  docker-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Build local Docker images
+        run: |
+          docker build -f Dockerfile.nps -t nps:smoke .
+          docker build -f Dockerfile.npc -t npc:smoke .
+
+      - name: Verify nps and npc scratch containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONF_DIR=$(mktemp -d)
+          ECHO_PID=""
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "=== docker logs nps-smoke ==="
+              docker logs nps-smoke 2>&1 || true
+              echo "=== docker logs npc-smoke ==="
+              docker logs npc-smoke 2>&1 || true
+            fi
+            docker rm -f npc-smoke nps-smoke >/dev/null 2>&1 || true
+            if [ -n "$ECHO_PID" ]; then kill -TERM "$ECHO_PID" 2>/dev/null || true; fi
+            rm -rf "$CONF_DIR" 2>/dev/null || sudo rm -rf "$CONF_DIR" || true
+          }
+          trap cleanup EXIT
+
+          cat > "$CONF_DIR/nps.conf" << 'EOF'
+          appname = nps
+          runmode = pro
+          bridge_type = tcp
+          bridge_ip = 0.0.0.0
+          bridge_port = 8024
+          http_proxy_port = 0
+          https_proxy_port = 0
+          web_ip = 0.0.0.0
+          web_port = 8080
+          web_username = admin
+          web_password = smoke-only-password
+          web_open_ssl = true
+          web_cert_file = conf/web.pem
+          web_key_file = conf/web.key
+          auth_crypt_key = 9f8e7d6c5b4a3210
+          log_level = 6
+          EOF
+
+          echo '[{"Id":1,"VerifyKey":"docker-smoke-vkey","Status":true,"ConfigConnAllow":true,"Cnf":{"Crypt":true,"Compress":false},"Flow":{}}]' > "$CONF_DIR/clients.json"
+          echo '[{"Id":1,"Port":18025,"ServerIp":"127.0.0.1","Mode":"tcp","Status":true,"Client":{"Id":1},"Target":{"TargetStr":"127.0.0.1:18026"},"Flow":{}}]' > "$CONF_DIR/tasks.json"
+          echo '[]' > "$CONF_DIR/hosts.json"
+
+          python3 -u -c '
+          import socket, threading
+          s = socket.socket()
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(("127.0.0.1", 18026))
+          s.listen(16)
+          def handle(c):
+              with c:
+                  while True:
+                      d = c.recv(4096)
+                      if not d: break
+                      c.sendall(d)
+          while True:
+              c, _ = s.accept()
+              threading.Thread(target=handle, args=(c,), daemon=True).start()
+          ' &
+          ECHO_PID=$!
+
+          docker run -d --name nps-smoke --net=host -v "$CONF_DIR:/conf" nps:smoke -log=stdout
+
+          for i in $(seq 1 60); do
+            if curl -ksS https://127.0.0.1:8080/healthz | grep -F '{"status":"ok"}'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -ksS https://127.0.0.1:8080/healthz | grep -F '{"status":"ok"}'
+
+          test -s "$CONF_DIR/web.pem"
+          test -s "$CONF_DIR/web.key"
+
+          http_code=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/login/index)
+          if [ "$http_code" != "307" ]; then
+            echo "Expected 307 HTTPS redirect on plain HTTP web port, got $http_code"
+            exit 1
+          fi
+
+          docker run -d --name npc-smoke --net=host npc:smoke -server=127.0.0.1:8024 -vkey=docker-smoke-vkey -type=tcp
+
+          for i in $(seq 1 40); do
+            if docker logs nps-smoke 2>&1 | grep -q "clientId 1 connection succeeded"; then
+              break
+            fi
+            sleep 0.25
+          done
+          docker logs nps-smoke 2>&1 | grep -q "clientId 1 connection succeeded"
+          docker logs npc-smoke 2>&1 | grep -q "Successful connection with server"
+
+          python3 - << 'PY'
+          import socket, sys, time
+          payload = b"hello-docker-scratch-e2e"
+          deadline = time.time() + 15.0
+          last_err = None
+          while time.time() < deadline:
+              try:
+                  with socket.create_connection(("127.0.0.1", 18025), timeout=2.0) as s:
+                      s.settimeout(3.0)
+                      s.sendall(payload)
+                      buf = b""
+                      while len(buf) < len(payload):
+                          chunk = s.recv(len(payload) - len(buf))
+                          if not chunk:
+                              raise EOFError("closed before full echo")
+                          buf += chunk
+                      if buf == payload:
+                          print("Verified Docker container TCP tunnel roundtrip")
+                          sys.exit(0)
+              except Exception as exc:
+                  last_err = exc
+              time.sleep(0.25)
+          print(f"Docker tunnel roundtrip failed: {last_err}", file=sys.stderr)
+          sys.exit(1)
+          PY
+
+          docker stop -t 5 npc-smoke nps-smoke

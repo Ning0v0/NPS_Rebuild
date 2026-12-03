@@ -70,7 +70,14 @@ func (s *TunnelModeServer) Close() error {
 }
 
 func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
-	if s.Task == nil || s.Task.Target == nil || s.Task.Client == nil {
+	if s.Task == nil || s.Task.Client == nil {
+		_ = c.Close()
+		return errors.New("tunnel task target or client not configured")
+	}
+	if s.Task.Mode == "file" {
+		return s.DealClient(c, s.Task.Client, "", nil, common.CONN_TCP, nil, s.Task.Flow, false)
+	}
+	if s.Task.Target == nil {
 		_ = c.Close()
 		return errors.New("tunnel task target or client not configured")
 	}

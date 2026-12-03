@@ -1,6 +1,8 @@
 package conn
 
 import (
+	"errors"
+	"io"
 	"net"
 	"strings"
 
@@ -34,10 +36,12 @@ func NewKcpListenerAndProcessWithSetter(addr string, onListen func(net.Listener)
 	for {
 		c, err := kcpListener.AcceptKCP()
 		if err != nil {
-			logs.Warn(err)
-			if strings.Contains(err.Error(), "use of closed network connection") {
+			if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
+				strings.Contains(err.Error(), "use of closed network connection") ||
+				strings.Contains(err.Error(), "closed pipe") {
 				return err
 			}
+			logs.Warn(err)
 			continue
 		}
 		SetUdpSession(c)
@@ -49,10 +53,9 @@ func Accept(l net.Listener, f func(c net.Conn)) {
 	for {
 		c, err := l.Accept()
 		if err != nil {
-			if strings.Contains(err.Error(), "use of closed network connection") {
-				break
-			}
-			if strings.Contains(err.Error(), "the mux has closed") {
+			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) ||
+				strings.Contains(err.Error(), "use of closed network connection") ||
+				strings.Contains(err.Error(), "the mux has closed") {
 				break
 			}
 			logs.Warn(err)

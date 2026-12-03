@@ -80,6 +80,8 @@ type Bridge struct {
 	listenerMu     sync.Mutex
 	listener       net.Listener
 	clientOpMu     sync.Mutex
+	closed         bool
+	wg             sync.WaitGroup
 	limiterOnce    sync.Once
 	vkeyLimiter    *common.IPRateLimiter
 	secretLimiter  *common.IPRateLimiter
@@ -152,6 +154,8 @@ func (s *Bridge) Close() error {
 	s.listenerMu.Lock()
 	l := s.listener
 	s.listenerMu.Unlock()
+	s.clientOpMu.Lock()
+	s.closed = true
 	s.Client.Range(func(key, value interface{}) bool {
 		if cl, ok := value.(*Client); ok {
 			cl.CloseAll()
@@ -159,14 +163,27 @@ func (s *Bridge) Close() error {
 		s.Client.Delete(key)
 		return true
 	})
+	s.clientOpMu.Unlock()
+	var err error
 	if l != nil {
-		return l.Close()
+		err = l.Close()
 	}
-	return nil
+	s.wg.Wait()
+	return err
 }
 
 func (s *Bridge) StartTunnel() error {
-	go s.ping()
+	s.clientOpMu.Lock()
+	if s.closed {
+		s.clientOpMu.Unlock()
+		return nil
+	}
+	s.wg.Add(1)
+	s.clientOpMu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		s.ping()
+	}()
 	if s.tunnelType == "kcp" {
 		logs.Info("server start, the bridge type is %s, the bridge port is %d", s.tunnelType, s.TunnelPort)
 		bridgePort := beego.AppConfig.DefaultString("bridge_port", "")
@@ -339,6 +356,19 @@ func (s *Bridge) DelClient(id int) {
 	}
 }
 
+// IsClientTunnelReady reports whether both signal and mux tunnel connections are active for client id.
+func (s *Bridge) IsClientTunnelReady(id int) bool {
+	v, ok := s.Client.Load(id)
+	if !ok || v == nil {
+		return false
+	}
+	cl := v.(*Client)
+	cl.mu.Lock()
+	ready := cl.signal != nil && cl.tunnel != nil && !cl.tunnel.IsClosed()
+	cl.mu.Unlock()
+	return ready
+}
+
 // delClientIfSignal deletes client id only if its current signal connection still equals sig,
 // preventing an exiting reader goroutine from tearing down a newer reconnected session.
 func (s *Bridge) delClientIfSignal(id int, sig *conn.Conn) {
@@ -381,6 +411,11 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			_ = tcpConn.SetKeepAlivePeriod(5 * time.Second)
 		}
 		s.clientOpMu.Lock()
+		if s.closed {
+			s.clientOpMu.Unlock()
+			_ = c.Close()
+			return
+		}
 		var oldSig *conn.Conn
 		var oldClient *Client
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(nil, nil, c, vs)); loaded {
@@ -393,6 +428,7 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			cl.retryTime = 0
 			cl.mu.Unlock()
 		}
+		s.wg.Add(1)
 		s.clientOpMu.Unlock()
 		if oldSig != nil {
 			oldClient.sigWriteMu.Lock()
@@ -400,7 +436,10 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			oldClient.sigWriteMu.Unlock()
 			_ = oldSig.Close()
 		}
-		go s.GetHealthFromClient(id, c)
+		go func() {
+			defer s.wg.Done()
+			s.GetHealthFromClient(id, c)
+		}()
 		logs.Info("clientId %d connection succeeded, address:%s ", id, c.Conn.RemoteAddr())
 	case common.WORK_CHAN:
 		if isPub {
@@ -409,6 +448,11 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		}
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
 		s.clientOpMu.Lock()
+		if s.closed {
+			s.clientOpMu.Unlock()
+			_ = muxConn.Close()
+			return
+		}
 		var oldMux *nps_mux.Mux
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(muxConn, nil, nil, vs)); loaded {
 			cl := v.(*Client)
@@ -480,6 +524,11 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		}
 		muxConn := nps_mux.NewMux(c.Conn, s.tunnelType, s.disconnectTime)
 		s.clientOpMu.Lock()
+		if s.closed {
+			s.clientOpMu.Unlock()
+			_ = muxConn.Close()
+			return
+		}
 		var oldFile *nps_mux.Mux
 		if v, loaded := s.Client.LoadOrStore(id, NewClient(nil, muxConn, nil, vs)); loaded {
 			cl := v.(*Client)

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/client"
+	"github.com/Ning0v0/NPS_Rebuild/lib/config"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server"
@@ -24,6 +26,67 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	beego "github.com/beego/beego/v2/server/web"
 )
+
+func allocFreeUDPPort(t *testing.T) int {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("allocFreeUDPPort: %v", err)
+	}
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+	_ = pc.Close()
+	return port
+}
+
+func alloc3ConsecutiveUDPPorts(t *testing.T) int {
+	t.Helper()
+	for attempt := 0; attempt < 30; attempt++ {
+		base := allocFreeUDPPort(t)
+		if base <= 1024 || base > 65500 {
+			continue
+		}
+		p1, err1 := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", base))
+		if err1 != nil {
+			continue
+		}
+		p2, err2 := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", base+1))
+		if err2 != nil {
+			_ = p1.Close()
+			continue
+		}
+		p3, err3 := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", base+2))
+		if err3 != nil {
+			_ = p1.Close()
+			_ = p2.Close()
+			continue
+		}
+		_ = p1.Close()
+		_ = p2.Close()
+		_ = p3.Close()
+		return base
+	}
+	t.Fatal("failed to allocate 3 consecutive free UDP ports")
+	return 0
+}
+
+func startUDPEchoServer(t *testing.T) (string, func()) {
+	t.Helper()
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("udp echo listen: %v", err)
+	}
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := pc.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = pc.WriteToUDP(buf[:n], addr)
+		}
+	}()
+	return pc.LocalAddr().String(), func() { _ = pc.Close() }
+}
 
 func allocFreePort(t *testing.T) int {
 	t.Helper()
@@ -55,6 +118,45 @@ func startTCPEchoServer(t *testing.T) (string, func()) {
 		}
 	}()
 	return l.Addr().String(), func() { _ = l.Close() }
+}
+
+func startTestBridge(t *testing.T, port int, tp string) func() {
+	t.Helper()
+	server.ResetStopSignal()
+	server.Bridge = bridge.NewTunnel(port, tp, false, &server.RunList, 30)
+	bridgeDone := make(chan struct{})
+	dealDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		_ = server.Bridge.StartTunnel()
+	}()
+	go func() {
+		defer close(dealDone)
+		server.DealBridgeTask()
+	}()
+	return func() {
+		server.Shutdown()
+		select {
+		case <-bridgeDone:
+		case <-time.After(3 * time.Second):
+		}
+		select {
+		case <-dealDone:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func waitBridgeClientReady(t *testing.T, clientID int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if server.Bridge.IsClientTunnelReady(clientID) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("npc client %d tunnel did not become ready within %v", clientID, timeout)
 }
 
 func TestEndToEndServerClientTCPCryptCompressSocks5AndHTTP(t *testing.T) {
@@ -122,12 +224,8 @@ web_port = 0
 	defer cliRecord.Rate.Stop()
 
 	// Start Bridge + DealBridgeTask
-	server.Bridge = bridge.NewTunnel(bridgePort, "tcp", false, &server.RunList, 30)
-	go func() {
-		_ = server.Bridge.StartTunnel()
-	}()
-	go server.DealBridgeTask()
-	defer server.Shutdown()
+	stopBridge := startTestBridge(t, bridgePort, "tcp")
+	defer stopBridge()
 
 	// Wait for bridge listener to accept TCP
 	bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
@@ -156,17 +254,7 @@ web_port = 0
 	}()
 
 	// Wait for client main + chan to register on server.Bridge
-	readyDeadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(readyDeadline) {
-		if _, ok := server.Bridge.Client.Load(cliRecord.Id); ok {
-			time.Sleep(150 * time.Millisecond)
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if _, ok := server.Bridge.Client.Load(cliRecord.Id); !ok {
-		t.Fatal("npc client did not connect to bridge in time")
-	}
+	waitBridgeClientReady(t, cliRecord.Id, 5*time.Second)
 
 	// 1. End-to-End TCP Tunnel with Crypt=true + Compress=true
 	tcpTask := &file.Tunnel{
@@ -303,4 +391,612 @@ web_port = 0
 	if resp.Header.Get("X-Backend") != "ok" {
 		t.Fatalf("missing backend header X-Backend")
 	}
+}
+
+func TestEndToEndKCPBridgeAndTCPForwarding(t *testing.T) {
+	crypt.InitTls()
+	bridgePort := allocFreeUDPPort(t)
+	tcpTunnelPort := allocFreePort(t)
+
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	_ = os.MkdirAll(confDir, 0755)
+	confPath := filepath.Join(confDir, "nps.conf")
+	confBody := fmt.Sprintf("appname = nps\nrunmode = pro\nbridge_type = kcp\nbridge_ip = 127.0.0.1\nbridge_port = %d\nweb_port = 0\n", bridgePort)
+	if err := os.WriteFile(confPath, []byte(confBody), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	if err := beego.LoadAppConfig("ini", confPath); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+
+	db := file.InitDbForTest(tmp)
+	connection.InitConnectionService()
+
+	echoAddr, stopEcho := startTCPEchoServer(t)
+	defer stopEcho()
+
+	const vkey = "e2e-kcp-vkey-1"
+	cliRecord := &file.Client{
+		Id:        111,
+		VerifyKey: vkey,
+		Status:    true,
+		Cnf:       &file.Config{Crypt: true, Compress: true},
+		Flow:      &file.Flow{},
+	}
+	if err := db.NewClient(cliRecord); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cliRecord.Rate.Stop()
+
+	stopBridge := startTestBridge(t, bridgePort, "kcp")
+	defer stopBridge()
+	time.Sleep(100 * time.Millisecond)
+
+	bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
+	npcClient := client.NewRPClient(bridgeAddr, vkey, "kcp", "", nil, 30)
+	npcDone := make(chan struct{})
+	go func() {
+		npcClient.Start()
+		close(npcDone)
+	}()
+	defer func() {
+		npcClient.Close()
+		select {
+		case <-npcDone:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitBridgeClientReady(t, cliRecord.Id, 10*time.Second)
+
+	tcpTask := &file.Tunnel{
+		Id:       311,
+		Port:     tcpTunnelPort,
+		ServerIp: "127.0.0.1",
+		Mode:     "tcp",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: echoAddr},
+		Flow:     &file.Flow{},
+	}
+	if err := db.NewTask(tcpTask); err != nil {
+		t.Fatalf("NewTask: %v", err)
+	}
+	if err := server.AddTask(tcpTask); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", tcpTunnelPort), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial kcp tcp tunnel: %v", err)
+	}
+	defer conn.Close()
+	payload := []byte("hello-kcp-bridge-e2e-2026!")
+	_, _ = conn.Write(payload)
+	got := make([]byte, len(payload))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("read kcp tunnel echo: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("kcp echo mismatch: got %q want %q", got, payload)
+	}
+}
+
+func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
+	crypt.InitTls()
+	bridgePort := allocFreePort(t)
+	udpTunnelPort := allocFreeUDPPort(t)
+	secretLocalPort := allocFreePort(t)
+	p2pFallbackPort := allocFreePort(t)
+	p2pDirectPort := allocFreePort(t)
+	p2pBasePort := alloc3ConsecutiveUDPPorts(t)
+
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	_ = os.MkdirAll(confDir, 0755)
+	confPath := filepath.Join(confDir, "nps.conf")
+	confBody := fmt.Sprintf("appname = nps\nrunmode = pro\nbridge_type = tcp\nbridge_ip = 127.0.0.1\nbridge_port = %d\np2p_ip = 127.0.0.1\np2p_port = %d\nweb_port = 0\n", bridgePort, p2pBasePort)
+	if err := os.WriteFile(confPath, []byte(confBody), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	if err := beego.LoadAppConfig("ini", confPath); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+
+	db := file.InitDbForTest(tmp)
+	connection.InitConnectionService()
+
+	tcpEchoAddr, stopTCPEcho := startTCPEchoServer(t)
+	defer stopTCPEcho()
+	udpEchoAddr, stopUDPEcho := startUDPEchoServer(t)
+	defer stopUDPEcho()
+
+	const vkey = "e2e-multi-mode-vk"
+	cliRecord := &file.Client{
+		Id:        121,
+		VerifyKey: vkey,
+		Status:    true,
+		Cnf:       &file.Config{Crypt: true, Compress: false},
+		Flow:      &file.Flow{},
+	}
+	if err := db.NewClient(cliRecord); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cliRecord.Rate.Stop()
+
+	stopBridge := startTestBridge(t, bridgePort, "tcp")
+	defer stopBridge()
+
+	// Start 3 P2P UDP rendezvous servers on p2pBasePort..p2pBasePort+2
+	for off := 0; off < 3; off++ {
+		pSrv := proxy.NewP2PServer(p2pBasePort + off)
+		p2pDone := make(chan struct{})
+		go func(ps *proxy.P2PServer, done chan struct{}) {
+			defer close(done)
+			_ = ps.Start()
+		}(pSrv, p2pDone)
+		defer func(ps *proxy.P2PServer, done chan struct{}) {
+			_ = ps.Close()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+		}(pSrv, p2pDone)
+	}
+
+	bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		if p, err := net.DialTimeout("tcp", bridgeAddr, 100*time.Millisecond); err == nil {
+			_ = p.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	npcClient := client.NewRPClient(bridgeAddr, vkey, "tcp", "", nil, 30)
+	npcDone := make(chan struct{})
+	go func() {
+		npcClient.Start()
+		close(npcDone)
+	}()
+	defer func() {
+		npcClient.Close()
+		client.CloseLocalServer()
+		select {
+		case <-npcDone:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitBridgeClientReady(t, cliRecord.Id, 5*time.Second)
+
+	// 1. UDP Mode E2E
+	udpTask := &file.Tunnel{
+		Id:       401,
+		Port:     udpTunnelPort,
+		ServerIp: "127.0.0.1",
+		Mode:     "udp",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: udpEchoAddr},
+		Flow:     &file.Flow{},
+	}
+	if err := db.NewTask(udpTask); err != nil {
+		t.Fatalf("NewTask udp: %v", err)
+	}
+	if err := server.AddTask(udpTask); err != nil {
+		t.Fatalf("AddTask udp: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	uc, err := net.DialTimeout("udp", fmt.Sprintf("127.0.0.1:%d", udpTunnelPort), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial udp tunnel: %v", err)
+	}
+	_, _ = uc.Write([]byte("udp-e2e-datagram"))
+	_ = uc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	uBuf := make([]byte, 64)
+	n, err := uc.Read(uBuf)
+	_ = uc.Close()
+	if err != nil || string(uBuf[:n]) != "udp-e2e-datagram" {
+		t.Fatalf("udp echo mismatch: %q (%v)", string(uBuf[:n]), err)
+	}
+
+	// 2. Secret Mode E2E
+	secTask := &file.Tunnel{
+		Id:       402,
+		Mode:     "secret",
+		Password: "e2e-secret-mode-pw",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: tcpEchoAddr},
+		Flow:     &file.Flow{},
+	}
+	if err := db.NewTask(secTask); err != nil {
+		t.Fatalf("NewTask secret: %v", err)
+	}
+	_ = server.AddTask(secTask)
+	go func() {
+		_ = client.StartLocalServer(&config.LocalServer{
+			Type:     "secret",
+			Ip:       "127.0.0.1",
+			Port:     secretLocalPort,
+			Password: "e2e-secret-mode-pw",
+		}, &config.CommonConfig{
+			Server:         bridgeAddr,
+			VKey:           vkey,
+			Tp:             "tcp",
+			DisconnectTime: 30,
+		})
+	}()
+	time.Sleep(150 * time.Millisecond)
+
+	sc, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", secretLocalPort), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial local secret: %v", err)
+	}
+	_, _ = sc.Write([]byte("secret-mode-payload"))
+	_ = sc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	sGot := make([]byte, len("secret-mode-payload"))
+	if _, err := io.ReadFull(sc, sGot); err != nil || string(sGot) != "secret-mode-payload" {
+		_ = sc.Close()
+		t.Fatalf("secret mode echo failed: %q (%v)", string(sGot), err)
+	}
+	_ = sc.Close()
+
+	// 3. P2P Fallback to WORK_SECRET Relay (when P2P UDP tunnel has not penetrated)
+	p2pFbTask := &file.Tunnel{
+		Id:       403,
+		Mode:     "p2p",
+		Password: "e2e-p2p-fallback-pw",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: tcpEchoAddr},
+		Flow:     &file.Flow{},
+	}
+	if err := db.NewTask(p2pFbTask); err != nil {
+		t.Fatalf("NewTask p2p fallback: %v", err)
+	}
+	_ = server.AddTask(p2pFbTask)
+	// Start as Type="p2p" pointing to an unreachable bridge for P2P monitor? No, immediately dial
+	// BEFORE the 1s handleUdpMonitor ticker connects so udpConn == nil -> exercises handleP2PVisitor fallback!
+	go func() {
+		_ = client.StartLocalServer(&config.LocalServer{
+			Type:     "p2p",
+			Ip:       "127.0.0.1",
+			Port:     p2pFallbackPort,
+			Password: "e2e-p2p-fallback-pw",
+			Target:   tcpEchoAddr,
+		}, &config.CommonConfig{
+			Server:         bridgeAddr,
+			VKey:           vkey,
+			Tp:             "tcp",
+			DisconnectTime: 30,
+			Client:         &file.Client{Cnf: &file.Config{}},
+		})
+	}()
+	var pfc net.Conn
+	for i := 0; i < 20; i++ {
+		pfc, err = net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p2pFallbackPort), 500*time.Millisecond)
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("dial local p2p fallback: %v", err)
+	}
+	_, _ = pfc.Write([]byte("p2p-fallback-relay"))
+	_ = pfc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	pfGot := make([]byte, len("p2p-fallback-relay"))
+	if _, err := io.ReadFull(pfc, pfGot); err != nil || string(pfGot) != "p2p-fallback-relay" {
+		_ = pfc.Close()
+		t.Fatalf("p2p fallback echo failed: %q (%v)", string(pfGot), err)
+	}
+	_ = pfc.Close()
+	if client.IsP2PConnected(p2pFallbackPort) {
+		t.Fatal("expected fallback p2p port not to have active direct P2P UDP tunnel")
+	}
+	client.CloseLocalServer()
+
+	// 4. Direct P2P UDP Hole-Punching E2E (via P2PServer + KCP muxSession)
+	p2pDirTask := &file.Tunnel{
+		Id:       404,
+		Mode:     "p2p",
+		Password: "e2e-p2p-direct-pw",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: tcpEchoAddr},
+		Flow:     &file.Flow{},
+	}
+	if err := db.NewTask(p2pDirTask); err != nil {
+		t.Fatalf("NewTask p2p direct: %v", err)
+	}
+	_ = server.AddTask(p2pDirTask)
+	go func() {
+		_ = client.StartLocalServer(&config.LocalServer{
+			Type:     "p2p",
+			Ip:       "127.0.0.1",
+			Port:     p2pDirectPort,
+			Password: "e2e-p2p-direct-pw",
+			Target:   tcpEchoAddr,
+		}, &config.CommonConfig{
+			Server:         bridgeAddr,
+			VKey:           vkey,
+			Tp:             "tcp",
+			DisconnectTime: 30,
+			Client:         &file.Client{Cnf: &file.Config{}},
+		})
+	}()
+	// Wait deterministically for handleUdpMonitor + P2P handshake to establish KCP mux
+	p2pDL := time.Now().Add(10 * time.Second)
+	for time.Now().Before(p2pDL) {
+		if client.IsP2PConnected(p2pDirectPort) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !client.IsP2PConnected(p2pDirectPort) {
+		t.Fatal("direct P2P KCP mux did not connect in time")
+	}
+	dc, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p2pDirectPort), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial local p2p direct: %v", err)
+	}
+	_, _ = dc.Write([]byte("p2p-direct-kcp"))
+	_ = dc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	dGot := make([]byte, len("p2p-direct-kcp"))
+	if _, err := io.ReadFull(dc, dGot); err != nil || string(dGot) != "p2p-direct-kcp" {
+		_ = dc.Close()
+		t.Fatalf("p2p direct echo failed: %q (%v)", string(dGot), err)
+	}
+	_ = dc.Close()
+}
+
+func TestEndToEndFileMode(t *testing.T) {
+	crypt.InitTls()
+	bridgePort := allocFreePort(t)
+	fileServerPort := allocFreePort(t)
+
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	serveDir := filepath.Join(tmp, "serve")
+	_ = os.MkdirAll(confDir, 0755)
+	_ = os.MkdirAll(serveDir, 0755)
+	if err := os.WriteFile(filepath.Join(serveDir, "hello.txt"), []byte("nps-e2e-file-payload"), 0644); err != nil {
+		t.Fatalf("write hello.txt: %v", err)
+	}
+
+	npsConfPath := filepath.Join(confDir, "nps.conf")
+	npsConfBody := fmt.Sprintf("appname = nps\nrunmode = pro\nbridge_type = tcp\nbridge_ip = 127.0.0.1\nbridge_port = %d\nweb_port = 0\n", bridgePort)
+	if err := os.WriteFile(npsConfPath, []byte(npsConfBody), 0600); err != nil {
+		t.Fatalf("write nps.conf: %v", err)
+	}
+	if err := beego.LoadAppConfig("ini", npsConfPath); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+
+	db := file.InitDbForTest(tmp)
+	connection.InitConnectionService()
+
+	const vkey = "e2e-file-vkey-1"
+	cliRecord := &file.Client{
+		Id:              131,
+		VerifyKey:       vkey,
+		Status:          true,
+		ConfigConnAllow: true,
+		Cnf:             &file.Config{},
+		Flow:            &file.Flow{},
+	}
+	if err := db.NewClient(cliRecord); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cliRecord.Rate.Stop()
+
+	stopBridge := startTestBridge(t, bridgePort, "tcp")
+	defer stopBridge()
+
+	bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		if p, err := net.DialTimeout("tcp", bridgeAddr, 100*time.Millisecond); err == nil {
+			_ = p.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	npcConfPath := filepath.Join(tmp, "npc.conf")
+	npcConf := fmt.Sprintf("[common]\nserver_addr=%s\nconn_type=tcp\nvkey=%s\nauto_reconnection=false\n\n[files]\nmode=file\nserver_port=%d\nlocal_path=%s\nstrip_pre=/files/\n",
+		bridgeAddr, vkey, fileServerPort, serveDir)
+	if err := os.WriteFile(npcConfPath, []byte(npcConf), 0600); err != nil {
+		t.Fatalf("write npc.conf: %v", err)
+	}
+
+	npcDone := make(chan struct{})
+	go func() {
+		client.StartFromFile(npcConfPath)
+		close(npcDone)
+	}()
+	defer func() {
+		stopBridge()
+		client.CloseLocalServer()
+		select {
+		case <-npcDone:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	var resp *http.Response
+	var err error
+	httpCli := &http.Client{Timeout: 2 * time.Second}
+	urlStr := fmt.Sprintf("http://127.0.0.1:%d/files/hello.txt", fileServerPort)
+	for i := 0; i < 40; i++ {
+		resp, err = httpCli.Get(urlStr)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			break
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("GET file server failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != "nps-e2e-file-payload" {
+		t.Fatalf("unexpected file mode response %d: %q", resp.StatusCode, string(body))
+	}
+}
+
+func TestEndToEndHTTPSProxySNIPassthroughAndTLSTermination(t *testing.T) {
+	runCase := func(t *testing.T, justProxy bool) {
+		crypt.InitTls()
+		bridgePort := allocFreePort(t)
+		httpsProxyPort := allocFreePort(t)
+
+		tmp := t.TempDir()
+		confDir := filepath.Join(tmp, "conf")
+		_ = os.MkdirAll(confDir, 0755)
+		certPath := filepath.Join(confDir, "site.pem")
+		keyPath := filepath.Join(confDir, "site.key")
+		if _, _, err := crypt.EnsureWebTLSCert(certPath, keyPath, []string{"sni-pass.local", "term.local"}); err != nil {
+			t.Fatalf("EnsureWebTLSCert: %v", err)
+		}
+
+		confPath := filepath.Join(confDir, "nps.conf")
+		confBody := fmt.Sprintf(
+			"appname = nps\nrunmode = pro\nbridge_type = tcp\nbridge_ip = 127.0.0.1\nbridge_port = %d\nhttp_proxy_ip = 127.0.0.1\nhttp_proxy_port = 0\nhttps_proxy_port = %d\nhttps_just_proxy = %t\nweb_port = 0\n",
+			bridgePort, httpsProxyPort, justProxy,
+		)
+		if err := os.WriteFile(confPath, []byte(confBody), 0600); err != nil {
+			t.Fatalf("write conf: %v", err)
+		}
+		if err := beego.LoadAppConfig("ini", confPath); err != nil {
+			t.Fatalf("LoadAppConfig: %v", err)
+		}
+
+		db := file.InitDbForTest(tmp)
+		connection.InitConnectionService()
+
+		var backendAddr string
+		if justProxy {
+			tlsBackend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("sni-passthrough-ok"))
+			}))
+			defer tlsBackend.Close()
+			backendAddr = strings.TrimPrefix(tlsBackend.URL, "https://")
+		} else {
+			plainBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("tls-termination-ok:" + r.Header.Get("X-Forwarded-Proto")))
+			}))
+			defer plainBackend.Close()
+			backendAddr = strings.TrimPrefix(plainBackend.URL, "http://")
+		}
+
+		const vkey = "e2e-https-vkey"
+		cliRecord := &file.Client{
+			Id:        141,
+			VerifyKey: vkey,
+			Status:    true,
+			Cnf:       &file.Config{Crypt: true, Compress: false},
+			Flow:      &file.Flow{},
+		}
+		if err := db.NewClient(cliRecord); err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer cliRecord.Rate.Stop()
+
+		stopBridge := startTestBridge(t, bridgePort, "tcp")
+		defer stopBridge()
+
+		bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			if p, err := net.DialTimeout("tcp", bridgeAddr, 100*time.Millisecond); err == nil {
+				_ = p.Close()
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+
+		npcClient := client.NewRPClient(bridgeAddr, vkey, "tcp", "", nil, 30)
+		npcDone := make(chan struct{})
+		go func() {
+			npcClient.Start()
+			close(npcDone)
+		}()
+		defer func() {
+			npcClient.Close()
+			select {
+			case <-npcDone:
+			case <-time.After(3 * time.Second):
+			}
+		}()
+
+		waitBridgeClientReady(t, cliRecord.Id, 5*time.Second)
+
+		hostName := "sni-pass.local"
+		expected := "sni-passthrough-ok"
+		hostCert := ""
+		hostKey := ""
+		if !justProxy {
+			hostName = "term.local"
+			expected = "tls-termination-ok:"
+			hostCert = certPath
+			hostKey = keyPath
+		}
+		_ = db.NewHost(&file.Host{
+			Id:           410,
+			Host:         hostName,
+			Scheme:       "https",
+			Client:       cliRecord,
+			Target:       &file.Target{TargetStr: backendAddr},
+			CertFilePath: hostCert,
+			KeyFilePath:  hostKey,
+			Flow:         &file.Flow{},
+		})
+		if err := server.AddTask(&file.Tunnel{
+			Id:     411,
+			Port:   0,
+			Mode:   "httpHostServer",
+			Status: true,
+		}); err != nil {
+			t.Fatalf("AddTask httpHostServer: %v", err)
+		}
+		time.Sleep(150 * time.Millisecond)
+
+		httpCli := &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					ServerName:         hostName,
+					InsecureSkipVerify: true,
+				},
+			},
+		}
+		req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/check", httpsProxyPort), nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Host = hostName
+		resp, err := httpCli.Do(req)
+		if err != nil {
+			t.Fatalf("HTTPS request failed (justProxy=%t): %v", justProxy, err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), expected) {
+			t.Fatalf("unexpected HTTPS response (justProxy=%t): %d %q", justProxy, resp.StatusCode, string(body))
+		}
+	}
+
+	t.Run("SNIPassthrough", func(t *testing.T) { runCase(t, true) })
+	t.Run("TLSTermination", func(t *testing.T) { runCase(t, false) })
 }

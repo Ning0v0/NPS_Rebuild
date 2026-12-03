@@ -133,12 +133,12 @@ func (s *TRPClient) handleMain() {
 				v, ok := s.p2pAddr[key]
 				s.mu.Unlock()
 				if !ok {
-					tmpConn, err := common.GetLocalUdpAddr()
+					la, err := selectLocalUDPAddr(s.svrAddr)
 					if err != nil {
 						logs.Error(err)
 						return
 					}
-					localAddr = tmpConn.LocalAddr().String()
+					localAddr = la
 				} else {
 					localAddr = v
 				}

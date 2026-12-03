@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,7 @@ var (
 // [p2p]/[p2ps]/[p2pt] entries never overwrite or misroute each other's traffic.
 type p2pSession struct {
 	mu            sync.RWMutex
+	port          int
 	udpConn       net.Conn
 	muxSession    *nps_mux.Mux
 	udpConnStatus bool
@@ -38,6 +40,26 @@ type p2pSession struct {
 
 func newP2PSession() *p2pSession {
 	return &p2pSession{}
+}
+
+// IsP2PConnected reports whether the local P2P listener on port has an active direct KCP/mux tunnel.
+func IsP2PConnected(port int) bool {
+	lock.RLock()
+	sessions := make([]*p2pSession, len(p2pSessions))
+	copy(sessions, p2pSessions)
+	lock.RUnlock()
+	for _, s := range sessions {
+		if s.port != port {
+			continue
+		}
+		s.mu.RLock()
+		ready := s.udpConn != nil && s.muxSession != nil && !s.muxSession.IsClosed()
+		s.mu.RUnlock()
+		if ready {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *p2pSession) close() {
@@ -162,6 +184,7 @@ func StartLocalServer(l *config.LocalServer, config *config.CommonConfig) error 
 	var sess *p2pSession
 	if l.Type != "secret" {
 		sess = newP2PSession()
+		sess.port = l.Port
 		lock.Lock()
 		p2pSessions = append(p2pSessions, sess)
 		stopCh := localStopCh
@@ -230,6 +253,32 @@ func StartLocalServer(l *config.LocalServer, config *config.CommonConfig) error 
 	return nil
 }
 
+func selectLocalUDPAddr(serverAddr string) (string, error) {
+	if serverAddr != "" {
+		host := strings.Trim(common.GetIpByAddr(serverAddr), "[]")
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			if c, err := net.Dial("udp", serverAddr); err == nil {
+				addr := c.LocalAddr().String()
+				_ = c.Close()
+				return addr, nil
+			}
+		}
+	}
+	if tmpConn, err := common.GetLocalUdpAddr(); err == nil {
+		return tmpConn.LocalAddr().String(), nil
+	} else if serverAddr != "" {
+		if c, dErr := net.Dial("udp", serverAddr); dErr == nil {
+			addr := c.LocalAddr().String()
+			_ = c.Close()
+			return addr, nil
+		} else {
+			return "", dErr
+		}
+	} else {
+		return "", err
+	}
+}
+
 func handleUdpMonitor(sess *p2pSession, config *config.CommonConfig, l *config.LocalServer, stopCh <-chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -249,18 +298,14 @@ func handleUdpMonitor(sess *p2pSession, config *config.CommonConfig, l *config.L
 				if oldUDP != nil {
 					_ = oldUDP.Close()
 				}
-				tmpConn, err := common.GetLocalUdpAddr()
+				var srvAddr string
+				if config != nil {
+					srvAddr = config.Server
+				}
+				localAddr, err := selectLocalUDPAddr(srvAddr)
 				if err != nil {
-					if config != nil && config.Server != "" {
-						tmpConn, err = net.Dial("udp", config.Server)
-						if err == nil {
-							_ = tmpConn.Close()
-						}
-					}
-					if err != nil {
-						logs.Error(err)
-						continue
-					}
+					logs.Error(err)
+					continue
 				}
 				for i := 0; i < 10; i++ {
 					select {
@@ -269,7 +314,7 @@ func handleUdpMonitor(sess *p2pSession, config *config.CommonConfig, l *config.L
 					default:
 					}
 					logs.Notice("try to connect to the server", i+1)
-					newUdpConn(sess, tmpConn.LocalAddr().String(), config, l)
+					newUdpConn(sess, localAddr, config, l, stopCh)
 					sess.mu.RLock()
 					connected := sess.udpConn != nil
 					sess.mu.RUnlock()
@@ -325,7 +370,12 @@ func handleP2PVisitor(sess *p2pSession, localTcpConn net.Conn, config *config.Co
 	}
 }
 
-func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig, l *config.LocalServer) {
+func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig, l *config.LocalServer, stopCh <-chan struct{}) {
+	select {
+	case <-stopCh:
+		return
+	default:
+	}
 	remoteConn, err := NewConn(config.Tp, config.VKey, config.Server, common.WORK_P2P, config.ProxyUrl)
 	if err != nil {
 		logs.Error("Local connection server failed ", err.Error())
@@ -346,6 +396,12 @@ func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig,
 		logs.Error(err)
 		return
 	}
+	select {
+	case <-stopCh:
+		_ = localConn.Close()
+		return
+	default:
+	}
 	udpTunnel, err := kcp.NewConn(remoteAddress, nil, 150, 3, localConn)
 	if err != nil || udpTunnel == nil {
 		logs.Warn(err)
@@ -355,6 +411,13 @@ func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig,
 	logs.Trace("successful create a connection with server", remoteAddress)
 	conn.SetUdpSession(udpTunnel)
 	newMux := nps_mux.NewMux(udpTunnel, "kcp", config.DisconnectTime)
+	select {
+	case <-stopCh:
+		_ = newMux.Close()
+		_ = udpTunnel.Close()
+		return
+	default:
+	}
 	sess.mu.Lock()
 	oldMux := sess.muxSession
 	oldUDP := sess.udpConn

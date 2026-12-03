@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -186,8 +187,11 @@ func TestEnsureWebTLSCertAndEffectiveServerName(t *testing.T) {
 		t.Fatalf("expected generated web TLS cert, got gen=%v err=%v", gen1, err)
 	}
 	info, err := os.Stat(keyPath)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("expected 0600 key permissions, got %v (err=%v)", info.Mode().Perm(), err)
+	if err != nil {
+		t.Fatalf("stat key: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("expected 0600 key permissions, got %v", info.Mode().Perm())
 	}
 	cert2, gen2, err := EnsureWebTLSCert(certPath, keyPath, nil)
 	if err != nil || gen2 {
