@@ -45,16 +45,16 @@ func alloc3ConsecutiveUDPPorts(t *testing.T) int {
 		if base <= 1024 || base > 65500 {
 			continue
 		}
-		p1, err1 := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", base))
+		p1, err1 := net.ListenPacket("udp", fmt.Sprintf("0.0.0.0:%d", base))
 		if err1 != nil {
 			continue
 		}
-		p2, err2 := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", base+1))
+		p2, err2 := net.ListenPacket("udp", fmt.Sprintf("0.0.0.0:%d", base+1))
 		if err2 != nil {
 			_ = p1.Close()
 			continue
 		}
-		p3, err3 := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", base+2))
+		p3, err3 := net.ListenPacket("udp", fmt.Sprintf("0.0.0.0:%d", base+2))
 		if err3 != nil {
 			_ = p1.Close()
 			_ = p2.Close()
@@ -67,6 +67,51 @@ func alloc3ConsecutiveUDPPorts(t *testing.T) int {
 	}
 	t.Fatal("failed to allocate 3 consecutive free UDP ports")
 	return 0
+}
+
+func start3P2PServers(t *testing.T) (int, func()) {
+	t.Helper()
+	for attempt := 0; attempt < 10; attempt++ {
+		base := alloc3ConsecutiveUDPPorts(t)
+		srvs := make([]*proxy.P2PServer, 3)
+		dones := make([]chan struct{}, 3)
+		var bindErr error
+		for off := 0; off < 3; off++ {
+			ps := proxy.NewP2PServer(base + off)
+			done := make(chan struct{})
+			srvs[off] = ps
+			dones[off] = done
+			go func(s *proxy.P2PServer, d chan struct{}) {
+				defer close(d)
+				_ = s.Start()
+			}(ps, done)
+		}
+		for off := 0; off < 3; off++ {
+			if err := srvs[off].WaitReady(); err != nil && bindErr == nil {
+				bindErr = err
+			}
+		}
+		if bindErr == nil {
+			return base, func() {
+				for off := 0; off < 3; off++ {
+					_ = srvs[off].Close()
+					select {
+					case <-dones[off]:
+					case <-time.After(2 * time.Second):
+					}
+				}
+			}
+		}
+		for off := 0; off < 3; off++ {
+			_ = srvs[off].Close()
+			select {
+			case <-dones[off]:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	t.Fatal("failed to start 3 consecutive P2P UDP servers")
+	return 0, func() {}
 }
 
 func startUDPEchoServer(t *testing.T) (string, func()) {
@@ -487,12 +532,19 @@ func TestEndToEndKCPBridgeAndTCPForwarding(t *testing.T) {
 
 func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
 	crypt.InitTls()
+	tcpEchoAddr, stopTCPEcho := startTCPEchoServer(t)
+	defer stopTCPEcho()
+	udpEchoAddr, stopUDPEcho := startUDPEchoServer(t)
+	defer stopUDPEcho()
+
+	p2pBasePort, stopP2P := start3P2PServers(t)
+	defer stopP2P()
+
 	bridgePort := allocFreePort(t)
 	udpTunnelPort := allocFreeUDPPort(t)
 	secretLocalPort := allocFreePort(t)
 	p2pFallbackPort := allocFreePort(t)
 	p2pDirectPort := allocFreePort(t)
-	p2pBasePort := alloc3ConsecutiveUDPPorts(t)
 
 	tmp := t.TempDir()
 	confDir := filepath.Join(tmp, "conf")
@@ -509,11 +561,6 @@ func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
 	db := file.InitDbForTest(tmp)
 	connection.InitConnectionService()
 
-	tcpEchoAddr, stopTCPEcho := startTCPEchoServer(t)
-	defer stopTCPEcho()
-	udpEchoAddr, stopUDPEcho := startUDPEchoServer(t)
-	defer stopUDPEcho()
-
 	const vkey = "e2e-multi-mode-vk"
 	cliRecord := &file.Client{
 		Id:        121,
@@ -529,23 +576,6 @@ func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
 
 	stopBridge := startTestBridge(t, bridgePort, "tcp")
 	defer stopBridge()
-
-	// Start 3 P2P UDP rendezvous servers on p2pBasePort..p2pBasePort+2
-	for off := 0; off < 3; off++ {
-		pSrv := proxy.NewP2PServer(p2pBasePort + off)
-		p2pDone := make(chan struct{})
-		go func(ps *proxy.P2PServer, done chan struct{}) {
-			defer close(done)
-			_ = ps.Start()
-		}(pSrv, p2pDone)
-		defer func(ps *proxy.P2PServer, done chan struct{}) {
-			_ = ps.Close()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
-		}(pSrv, p2pDone)
-	}
 
 	bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
 	dl := time.Now().Add(3 * time.Second)

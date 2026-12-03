@@ -36,6 +36,9 @@ type P2PServer struct {
 	closed     bool
 	stopCh     chan struct{}
 	stopOnce   sync.Once
+	readyCh    chan struct{}
+	readyOnce  sync.Once
+	listenErr  error
 }
 
 type p2p struct {
@@ -52,23 +55,40 @@ func NewP2PServer(p2pPort int) *P2PServer {
 		p2p:       make(map[string]*p2p),
 		waiterSem: make(chan struct{}, maxP2PVisitorWaiters),
 		stopCh:    make(chan struct{}),
+		readyCh:   make(chan struct{}),
 	}
+}
+
+func (s *P2PServer) signalReady(err error) {
+	s.readyOnce.Do(func() {
+		s.listenErr = err
+		close(s.readyCh)
+	})
+}
+
+// WaitReady blocks until the P2P UDP socket is bound or fails to bind.
+func (s *P2PServer) WaitReady() error {
+	<-s.readyCh
+	return s.listenErr
 }
 
 func (s *P2PServer) Start() error {
 	logs.Info("start p2p server port", s.p2pPort)
 	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: s.p2pPort})
 	if err != nil {
+		s.signalReady(err)
 		return err
 	}
 	s.listenerMu.Lock()
 	if s.closed {
 		s.listenerMu.Unlock()
 		_ = l.Close()
+		s.signalReady(net.ErrClosed)
 		return nil
 	}
 	s.listener = l
 	s.listenerMu.Unlock()
+	s.signalReady(nil)
 
 	pktCh := make(chan p2pPacket, p2pPacketQueue)
 	for i := 0; i < p2pPacketWorkers; i++ {

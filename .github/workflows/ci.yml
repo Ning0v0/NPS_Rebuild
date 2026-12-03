@@ -87,7 +87,7 @@ jobs:
       - name: Install QEMU user-mode emulators
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user-static
+          sudo apt-get install -y --no-install-recommends qemu-user qemu-user-binfmt
 
       - name: Cross-build multi-arch binaries and native nps
         shell: bash
@@ -113,12 +113,16 @@ jobs:
         run: |
           set -euo pipefail
           cd /tmp/qemu-smoke
+          resolve_qemu() {
+            command -v "${1}-static" || command -v "$1"
+          }
           for spec in \
-            "qemu-aarch64-static nps_arm64 npc_arm64" \
-            "qemu-arm-static nps_armv7 npc_armv7" \
-            "qemu-i386-static nps_386 npc_386" \
-            "qemu-mipsel-static nps_mipsle npc_mipsle"; do
-            read -r emu nps_bin npc_bin <<< "$spec"
+            "qemu-aarch64 nps_arm64 npc_arm64" \
+            "qemu-arm nps_armv7 npc_armv7" \
+            "qemu-i386 nps_386 npc_386" \
+            "qemu-mipsel nps_mipsle npc_mipsle"; do
+            read -r emu_base nps_bin npc_bin <<< "$spec"
+            emu=$(resolve_qemu "$emu_base")
             echo "Checking $emu ./$nps_bin -version"
             "$emu" "./$nps_bin" -version | grep -F "Core version: 0.26.0"
             echo "Checking $emu ./$npc_bin -version"
@@ -131,6 +135,9 @@ jobs:
           set -euo pipefail
           SMOKE_DIR="/tmp/qemu-smoke"
           cp -r web "$SMOKE_DIR/web"
+          resolve_qemu() {
+            command -v "${1}-static" || command -v "$1"
+          }
 
           cat > "$SMOKE_DIR/conf/nps.conf" << 'EOF'
           appname = nps
@@ -196,15 +203,16 @@ jobs:
           NPS_PID=$!
 
           for i in $(seq 1 60); do
-            if curl -ksS https://127.0.0.1:18080/healthz | grep -F '{"status":"ok"}'; then
+            if curl -ksS https://127.0.0.1:18080/healthz 2>/dev/null | tr -d '[:space:]' | grep -Fq '{"status":"ok"}'; then
               break
             fi
             sleep 0.5
           done
-          curl -ksS https://127.0.0.1:18080/healthz | grep -F '{"status":"ok"}'
+          curl -ksS https://127.0.0.1:18080/healthz | tr -d '[:space:]' | grep -Fq '{"status":"ok"}'
 
-          for pair in "qemu-aarch64-static npc_arm64" "qemu-arm-static npc_armv7"; do
-            read -r emu npc_bin <<< "$pair"
+          for pair in "qemu-aarch64 npc_arm64" "qemu-arm npc_armv7"; do
+            read -r emu_base npc_bin <<< "$pair"
+            emu=$(resolve_qemu "$emu_base")
             "$emu" "$SMOKE_DIR/$npc_bin" -server=127.0.0.1:18024 -vkey=qemu-smoke-vkey -type=tcp > "$SMOKE_DIR/${npc_bin}.log" 2>&1 &
             NPC_PID=$!
 
@@ -318,12 +326,12 @@ jobs:
           docker run -d --name nps-smoke --net=host -v "$CONF_DIR:/conf" nps:smoke -log=stdout
 
           for i in $(seq 1 60); do
-            if curl -ksS https://127.0.0.1:8080/healthz | grep -F '{"status":"ok"}'; then
+            if curl -ksS https://127.0.0.1:8080/healthz 2>/dev/null | tr -d '[:space:]' | grep -Fq '{"status":"ok"}'; then
               break
             fi
             sleep 0.5
           done
-          curl -ksS https://127.0.0.1:8080/healthz | grep -F '{"status":"ok"}'
+          curl -ksS https://127.0.0.1:8080/healthz | tr -d '[:space:]' | grep -Fq '{"status":"ok"}'
 
           test -s "$CONF_DIR/web.pem"
           test -s "$CONF_DIR/web.key"
