@@ -5,6 +5,11 @@ on:
     branches: [ master, main, dev ]
   pull_request:
     branches: [ master, main, dev ]
+  workflow_dispatch:
+  # Weekly vulnerability scan: Wednesday 06:00 UTC, just after Go's weekly
+  # Tuesday security release window. Only vet-and-vuln runs on this event.
+  schedule:
+    - cron: '0 6 * * 3'
 
 jobs:
   vet-and-vuln:
@@ -44,6 +49,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
 
   test-matrix:
+    # The weekly schedule only runs vet-and-vuln to conserve macOS/Windows runner quota.
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +80,7 @@ jobs:
         run: go test -count=1 -timeout=3m ./bridge/... ./client/... ./lib/... ./server/... ./web/...
 
   qemu-smoke-test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -252,6 +260,7 @@ jobs:
           NPS_PID=""
 
   docker-smoke-test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code

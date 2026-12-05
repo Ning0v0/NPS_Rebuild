@@ -70,27 +70,42 @@ func (s *TunnelModeServer) Close() error {
 }
 
 func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
-	if s.Task == nil || s.Task.Client == nil {
+	if s.Task == nil {
 		_ = c.Close()
 		return errors.New("tunnel task target or client not configured")
 	}
-	if s.Task.Mode == "file" {
-		return s.DealClient(c, s.Task.Client, "", nil, common.CONN_TCP, nil, s.Task.Flow, false)
-	}
-	if s.Task.Target == nil {
+	// Snapshot task fields under RLock (as ProcessHttp does) so a concurrent
+	// Edit/Close of the tunnel cannot race with this connection.
+	s.Task.RLock()
+	taskMode := s.Task.Mode
+	taskClient := s.Task.Client
+	taskTarget := s.Task.Target
+	taskFlow := s.Task.Flow
+	taskPort := s.Task.Port
+	taskID := s.Task.Id
+	s.Task.RUnlock()
+
+	if taskClient == nil {
 		_ = c.Close()
 		return errors.New("tunnel task target or client not configured")
 	}
-	targetAddr, err := s.Task.Target.GetRandomTarget()
+	if taskMode == "file" {
+		return s.DealClient(c, taskClient, "", nil, common.CONN_TCP, nil, taskFlow, false)
+	}
+	if taskTarget == nil {
+		_ = c.Close()
+		return errors.New("tunnel task target or client not configured")
+	}
+	targetAddr, err := taskTarget.GetRandomTarget()
 	if err != nil {
 		_ = c.Close()
-		logs.Warn("tcp port %d ,client id %d,task id %d connect error %s", s.Task.Port, s.Task.Client.Id, s.Task.Id, err.Error())
+		logs.Warn("tcp port %d ,client id %d,task id %d connect error %s", taskPort, taskClient.Id, taskID, err.Error())
 		return err
 	}
-	s.Task.Target.RLock()
-	localProxy := s.Task.Target.LocalProxy
-	s.Task.Target.RUnlock()
-	return s.DealClient(c, s.Task.Client, targetAddr, nil, common.CONN_TCP, nil, s.Task.Flow, localProxy)
+	taskTarget.RLock()
+	localProxy := taskTarget.LocalProxy
+	taskTarget.RUnlock()
+	return s.DealClient(c, taskClient, targetAddr, nil, common.CONN_TCP, nil, taskFlow, localProxy)
 }
 
 func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {

@@ -1,8 +1,12 @@
 package main
 
+/*
+#include <stdlib.h>
+*/
+import "C"
 import (
-	"C"
 	"sync"
+	"unsafe"
 
 	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -54,6 +58,13 @@ func Version() *C.char {
 //export Logs
 func Logs() *C.char {
 	return C.CString(common.GetLogMsg())
+}
+
+//export FreeString
+func FreeString(str *C.char) {
+	// Version() and Logs() return C.CString allocations; callers must hand
+	// them back here so the memory is released with the same C runtime.
+	C.free(unsafe.Pointer(str))
 }
 
 func main() {

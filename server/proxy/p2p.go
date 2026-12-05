@@ -47,6 +47,10 @@ type p2p struct {
 	providerAddr *net.UDPAddr
 	updatedAt    time.Time
 	notifyCh     chan struct{}
+	// waiting is true while a waitVisitorMatch goroutine owns a waiterSem slot
+	// for this entry. Guarded by mu so duplicate visitor probes cannot start
+	// multiple waiters (and exhaust waiterSem) for the same key.
+	waiting bool
 }
 
 func NewP2PServer(p2pPort int) *P2PServer {
@@ -165,7 +169,14 @@ func (s *P2PServer) sendPeerExchange(provider, visitor *net.UDPAddr) {
 }
 
 func (s *P2PServer) waitVisitorMatch(key string, v *p2p) {
-	defer func() { <-s.waiterSem }()
+	defer func() {
+		// Clear the waiting flag before releasing the semaphore slot so the next
+		// visitor probe can start a fresh waiter.
+		v.mu.Lock()
+		v.waiting = false
+		v.mu.Unlock()
+		<-s.waiterSem
+	}()
 	timer := time.NewTimer(p2pVisitorWaitTime)
 	defer timer.Stop()
 
@@ -238,8 +249,34 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 		v.visitorAddr = addr
 		v.updatedAt = time.Now()
 		provider := v.providerAddr
+		waiting := v.waiting
+		nch := v.notifyCh
+		startWaiter := false
+		if provider == nil && !waiting {
+			// Reserve a waiter slot exactly once per key; repeated visitor
+			// probes must not spawn duplicate waitVisitorMatch goroutines.
+			select {
+			case s.waiterSem <- struct{}{}:
+				v.waiting = true
+				waiting = true
+				startWaiter = true
+			default:
+			}
+		}
 		v.mu.Unlock()
 		if provider != nil {
+			if waiting {
+				// An existing waiter owns the peer exchange; wake it so it
+				// completes immediately instead of holding the slot until the
+				// timeout, and so no duplicate exchange is sent here.
+				if nch != nil {
+					select {
+					case nch <- struct{}{}:
+					default:
+					}
+				}
+				return
+			}
 			s.sendPeerExchange(provider, addr)
 			s.p2pMu.Lock()
 			if cur, ok := s.p2p[arr[0]]; ok && cur == v {
@@ -248,11 +285,8 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 			s.p2pMu.Unlock()
 			return
 		}
-		select {
-		case s.waiterSem <- struct{}{}:
+		if startWaiter {
 			go s.waitVisitorMatch(arr[0], v)
-		default:
-			return
 		}
 	} else if arr[1] == common.WORK_P2P_PROVIDER {
 		v.mu.Lock()
