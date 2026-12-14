@@ -102,6 +102,14 @@ func isHMACNonceRequired() bool {
 	return !strings.EqualFold(raw, "false") && raw != "0"
 }
 
+func isHMACBodyHashRequired() bool {
+	raw := strings.TrimSpace(beego.AppConfig.DefaultString("hmac_require_body_sha256", ""))
+	if raw == "" {
+		return true
+	}
+	return !strings.EqualFold(raw, "false") && raw != "0"
+}
+
 func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) bool {
 	if !isLegacyMD5APIAllowed() || configKey == "" || md5Key == "" {
 		return false
@@ -115,9 +123,10 @@ func isValidAPIAuth(md5Key string, timestamp int, configKey string, now int64) b
 }
 
 // isValidHMACAPIAuth verifies modern header-based HMAC-SHA256 request signatures:
-//   - With X-NPS-Nonce (mandatory unless hmac_require_nonce=false): HMAC-SHA256(auth_key, timestamp + "\n" + nonce + "\n" + METHOD + "\n" + path)
-//   - Optional X-NPS-Body-SHA256: appends "\n" + body_sha256 and verifies body digest matches actual payload.
-func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []byte, method, reqPath, configKey string, now int64) bool {
+//   - Signed string: timestamp + "\n" + [nonce + "\n"] + METHOD + "\n" + path[?rawQuery] + ["\n" + body_sha256]
+//   - X-NPS-Nonce is mandatory unless hmac_require_nonce=false.
+//   - X-NPS-Body-SHA256 is mandatory for non-empty request bodies unless hmac_require_body_sha256=false.
+func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []byte, method, reqPath, rawQuery, configKey string, now int64) bool {
 	if configKey == "" || sig == "" || tsHeader == "" {
 		return false
 	}
@@ -137,11 +146,18 @@ func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []b
 		return false
 	}
 	bodyHashHeader = strings.ToLower(strings.TrimSpace(bodyHashHeader))
+	if len(rawBody) > 0 && isHMACBodyHashRequired() && bodyHashHeader == "" {
+		return false
+	}
 	if bodyHashHeader != "" {
 		sum := sha256.Sum256(rawBody)
 		if !crypt.ConstantTimeEqual(hex.EncodeToString(sum[:]), bodyHashHeader) {
 			return false
 		}
+	}
+	reqTarget := reqPath
+	if rawQuery != "" {
+		reqTarget = reqPath + "?" + rawQuery
 	}
 	var sb strings.Builder
 	sb.WriteString(strconv.FormatInt(ts, 10))
@@ -152,7 +168,7 @@ func isValidHMACAPIAuth(sig, tsHeader, nonce, bodyHashHeader string, rawBody []b
 	}
 	sb.WriteString(strings.ToUpper(method))
 	sb.WriteByte('\n')
-	sb.WriteString(reqPath)
+	sb.WriteString(reqTarget)
 	if bodyHashHeader != "" {
 		sb.WriteByte('\n')
 		sb.WriteString(bodyHashHeader)
@@ -367,7 +383,7 @@ func (s *BaseController) Prepare() {
 		s.StopRun()
 		return
 	}
-	if isValidHMACAPIAuth(hmacSig, hmacTs, hmacNonce, hmacBodyHash, s.Ctx.Input.RequestBody, s.Ctx.Request.Method, s.Ctx.Request.URL.Path, configKey, nowUnix) ||
+	if isValidHMACAPIAuth(hmacSig, hmacTs, hmacNonce, hmacBodyHash, s.Ctx.Input.RequestBody, s.Ctx.Request.Method, s.Ctx.Request.URL.Path, s.Ctx.Request.URL.RawQuery, configKey, nowUnix) ||
 		isValidAPIAuth(md5Key, timestamp, configKey, nowUnix) {
 		apiAuthLimiter.Clear(clientIP)
 		s.apiAuthed = true

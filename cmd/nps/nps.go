@@ -232,6 +232,7 @@ func (p *nps) run() error {
 func run() {
 	routers.Init()
 	task := &file.Tunnel{
+		Id:   server.WebServerTaskID,
 		Mode: "webServer",
 	}
 	bridgePort, err := beego.AppConfig.Int("bridge_port")
@@ -247,6 +248,9 @@ func run() {
 	if err := crypt.InitTlsFromFiles(bridgeCert, bridgeKey); err != nil {
 		logs.Warn("load bridge TLS certificate failed (%v), falling back to ephemeral self-signed certificate", err)
 		crypt.InitTls()
+	}
+	if fp := crypt.GetServerCertFingerprint(); fp != "" {
+		logs.Info("bridge TLS certificate SHA-256 fingerprint: %s", fp)
 	}
 	tool.InitAllowPort()
 	daemon.RegisterReloadHook(tool.InitAllowPort)

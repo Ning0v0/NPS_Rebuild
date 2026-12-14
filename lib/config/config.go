@@ -11,15 +11,17 @@ import (
 )
 
 type CommonConfig struct {
-	Server           string
-	VKey             string
-	Tp               string // bridgeType kcp or tcp
-	AutoReconnection bool
-	ProxyUrl         string
-	Client           *file.Client
-	DisconnectTime   int
-	TlsCAFile        string
-	TlsServerName    string
+	Server             string
+	VKey               string
+	Tp                 string // bridgeType kcp or tcp
+	AutoReconnection   bool
+	ProxyUrl           string
+	Client             *file.Client
+	DisconnectTime     int
+	TlsCAFile          string
+	TlsServerName      string
+	TlsCertFingerprint string
+	BridgeTLS          bool
 }
 
 type LocalServer struct {
@@ -200,6 +202,10 @@ func dealCommon(s string, baseDir ...string) *CommonConfig {
 			c.TlsCAFile = caPath
 		case "tls_server_name":
 			c.TlsServerName = val
+		case "tls_cert_fingerprint":
+			c.TlsCertFingerprint = val
+		case "bridge_tls":
+			c.BridgeTLS = common.GetBoolByStr(val)
 		}
 	}
 	return c

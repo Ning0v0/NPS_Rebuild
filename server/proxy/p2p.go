@@ -1,12 +1,15 @@
 package proxy
 
 import (
+	"math"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/beego/beego/v2/core/logs"
 )
@@ -224,6 +227,17 @@ func (s *P2PServer) handleP2P(addr *net.UDPAddr, str string) {
 	task.RUnlock()
 	if !active {
 		return
+	}
+	// If the client includes timestamp+HMAC fields (arr[2], arr[3]), verify them strictly.
+	if len(arr) >= 4 && (arr[2] != "" || arr[3] != "") {
+		ts, err := strconv.ParseInt(arr[2], 10, 64)
+		if err != nil || math.Abs(float64(time.Now().Unix()-ts)) > 30 {
+			return
+		}
+		expected := crypt.HmacSha256(arr[0], arr[1]+"|"+arr[2])
+		if !crypt.ConstantTimeEqual(expected, strings.ToLower(arr[3])) {
+			return
+		}
 	}
 
 	now := time.Now()

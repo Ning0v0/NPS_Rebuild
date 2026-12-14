@@ -5,6 +5,8 @@ import (
 )
 
 type Service = libproxy.Service
+type ReadyService = libproxy.ReadyService
+type ReadyState = libproxy.ReadyState
 type NetBridge = libproxy.NetBridge
 type BaseServer = libproxy.BaseServer
 

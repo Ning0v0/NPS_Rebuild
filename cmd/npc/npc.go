@@ -44,9 +44,12 @@ var (
 	pprofAddr      = flag.String("pprof", "", "PProf debug addr (ip:port)")
 	stunAddr       = flag.String("stun_addr", "stun.stunprotocol.org:3478", "stun server address (eg:stun.stunprotocol.org:3478)")
 	ver            = flag.Bool("version", false, "show current version")
-	disconnectTime = flag.Int("disconnect_timeout", 60, "not receiving check packet times, until timeout will disconnect the client")
-	tlsCAFile      = flag.String("tls_ca", "", "CA certificate PEM file to verify server TLS certificate on crypt=true tunnels")
-	tlsServerName  = flag.String("tls_server_name", "", "Expected server TLS hostname/SAN when -tls_ca is configured")
+	disconnectTime     = flag.Int("disconnect_timeout", 60, "not receiving check packet times, until timeout will disconnect the client")
+	tlsCAFile          = flag.String("tls_ca", "", "CA certificate PEM file to verify server TLS certificate on crypt=true tunnels")
+	tlsServerName      = flag.String("tls_server_name", "", "Expected server TLS hostname/SAN when -tls_ca is configured")
+	tlsCertFingerprint = flag.String("tls_cert_fingerprint", "", "Expected server TLS certificate SHA-256 fingerprint for self-signed pinning")
+	bridgeTLS          = flag.Bool("bridge_tls", false, "Wrap client-to-bridge control and mux channels in TLS")
+	cryptFlag          = flag.Bool("crypt", false, "Encrypt secret/p2p traffic when running in CLI mode")
 )
 
 func main() {
@@ -260,6 +263,9 @@ func run() {
 	if *verifyKey == "" {
 		*verifyKey, _ = env["NPC_SERVER_VKEY"]
 	}
+	if *bridgeTLS {
+		client.SetBridgeTLS(true)
+	}
 	if *tlsCAFile != "" {
 		srvName := crypt.EffectiveTLSServerName(*tlsServerName, *serverAddr)
 		if err := crypt.InitClientTls(*tlsCAFile, srvName); err != nil {
@@ -268,8 +274,18 @@ func run() {
 		}
 		logs.Info("strict server TLS certificate verification enabled using CA %s", *tlsCAFile)
 	}
+	if *tlsCertFingerprint != "" {
+		if err := crypt.InitClientTlsFingerprint(*tlsCertFingerprint); err != nil {
+			logs.Error("failed to initialize TLS fingerprint pinning: %v", err)
+			os.Exit(1)
+		}
+		logs.Info("server TLS certificate SHA-256 fingerprint pinning enabled")
+	}
 	//p2p or secret command
 	if *password != "" {
+		if (*cryptFlag || client.IsBridgeTLS()) && !crypt.IsClientTlsVerifyEnabled() {
+			logs.Warn("SECURITY WARNING: crypt=true or bridge_tls=true is running without strict server TLS verification; pass -tls_ca or -tls_cert_fingerprint to prevent MITM attacks")
+		}
 		commonConfig := new(config.CommonConfig)
 		commonConfig.Server = *serverAddr
 		commonConfig.VKey = *verifyKey
@@ -283,12 +299,15 @@ func run() {
 		localServer.Target = *target
 		localServer.Port = *localPort
 		commonConfig.Client = new(file.Client)
-		commonConfig.Client.Cnf = new(file.Config)
+		commonConfig.Client.Cnf = &file.Config{Crypt: *cryptFlag}
 		go client.StartLocalServer(localServer, commonConfig)
 		return
 	}
 	logs.Info("the version of client is %s, the core version of client is %s", version.VERSION, version.GetVersion())
 	if *verifyKey != "" && *serverAddr != "" && *configPath == "" {
+		if !crypt.IsClientTlsVerifyEnabled() {
+			logs.Warn("SECURITY WARNING: npc running without strict server TLS verification (-tls_ca / -tls_cert_fingerprint); crypt=true or bridge_tls=true connections will not verify the server certificate")
+		}
 		go func() {
 			for {
 				select {

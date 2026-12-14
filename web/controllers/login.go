@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,9 +27,14 @@ func (self *LoginController) Prepare() {
 }
 
 const (
-	maxTrackedLoginIPs   = 10000
-	maxRegisterPerIPHour = 5
-	maxRegisteredClients = 5000
+	maxTrackedLoginIPs         = 10000
+	maxRegisterPerIPHour       = 5
+	maxRegisteredClients       = 5000
+	minPasswordLength          = 6
+	defaultRegisterMaxTunnel   = 10
+	defaultRegisterMaxConn     = 100
+	defaultRegisterFlowLimitMB = 1024
+	defaultRegisterRateLimitKB = 1024
 )
 
 var (
@@ -219,6 +225,18 @@ func allowRegisterForIP(ip string, now time.Time) bool {
 	return registerLimiter.Allow(ip, now)
 }
 
+func getRegisterQuotaInt(key string, defaultVal int) int {
+	raw := strings.TrimSpace(beego.AppConfig.DefaultString(key, ""))
+	if raw == "" {
+		return defaultVal
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return defaultVal
+	}
+	return v
+}
+
 func (self *LoginController) Register() {
 	if self.Ctx.Request.Method == http.MethodGet {
 		self.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
@@ -245,8 +263,18 @@ func (self *LoginController) Register() {
 	}
 	username := self.GetString("username")
 	password := self.GetString("password")
-	if strings.TrimSpace(username) == "" || password == "" || len(username) > 64 || len(password) > 72 || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
+	if strings.TrimSpace(username) == "" || len(username) > 64 || username == "user" || username == beego.AppConfig.DefaultString("web_username", "") {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "please check your input"}
+		_ = self.ServeJSON()
+		return
+	}
+	if len(password) < minPasswordLength {
+		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "password must be at least 6 characters"}
+		_ = self.ServeJSON()
+		return
+	}
+	if len(password) > 72 {
+		self.Data["json"] = map[string]interface{}{"status": 0, "msg": "password length must not exceed 72 bytes"}
 		_ = self.ServeJSON()
 		return
 	}
@@ -256,13 +284,20 @@ func (self *LoginController) Register() {
 		_ = self.ServeJSON()
 		return
 	}
+	maxTunnel := getRegisterQuotaInt("default_register_max_tunnel", defaultRegisterMaxTunnel)
+	maxConn := getRegisterQuotaInt("default_register_max_conn", defaultRegisterMaxConn)
+	flowLimit := int64(getRegisterQuotaInt("default_register_flow_limit", defaultRegisterFlowLimitMB))
+	rateLimit := file.ClampRateLimit(getRegisterQuotaInt("default_register_rate_limit", defaultRegisterRateLimitKB))
 	t := &file.Client{
-		Id:          int(file.GetDb().JsonDb.GetClientId()),
-		Status:      true,
-		Cnf:         &file.Config{},
-		WebUserName: username,
-		WebPassword: hashed,
-		Flow:        &file.Flow{},
+		Id:           int(file.GetDb().JsonDb.GetClientId()),
+		Status:       true,
+		Cnf:          &file.Config{},
+		WebUserName:  username,
+		WebPassword:  hashed,
+		MaxTunnelNum: maxTunnel,
+		MaxConn:      maxConn,
+		RateLimit:    rateLimit,
+		Flow:         &file.Flow{FlowLimit: flowLimit},
 	}
 	if err := file.GetDb().NewClient(t); err != nil {
 		self.Data["json"] = map[string]interface{}{"status": 0, "msg": err.Error()}

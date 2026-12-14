@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
@@ -963,4 +965,134 @@ func TestP2PServerNonBlockingAsyncWaitersAndCacheDirectivesAndMultiRecordSNI(t *
 	if gotSNI != "multi.record.example" || len(rawRead) != 5+len(part1)+5+len(part2) {
 		t.Fatalf("multi-record SNI failed: got %q rawLen=%d", gotSNI, len(rawRead))
 	}
+}
+
+func TestProxyAuthRateLimitSocks5UdpRacesAndSNINonRootCert(t *testing.T) {
+	// 1. HTTP forward proxy Auth brute-force rate limit (blocks after 20 failures with 429)
+	bs := NewBaseServer(dialBridge{}, &file.Tunnel{})
+	for i := 0; i < 20; i++ {
+		c1, c2 := net.Pipe()
+		req := httptest.NewRequest(http.MethodConnect, "http://example.com:443", nil)
+		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("u:wrong")))
+		go func() {
+			_, _ = io.ReadAll(c1)
+			_ = c1.Close()
+		}()
+		_ = bs.Auth(req, conn.NewConn(c2), "u", "correct")
+	}
+	cBlk1, cBlk2 := net.Pipe()
+	reqValid := httptest.NewRequest(http.MethodConnect, "http://example.com:443", nil)
+	reqValid.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("u:correct")))
+	doneBlk := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(cBlk1)
+		_ = cBlk1.Close()
+		doneBlk <- string(b)
+	}()
+	if err := bs.Auth(reqValid, conn.NewConn(cBlk2), "u", "correct"); err == nil {
+		t.Fatal("expected HTTP proxy auth to block after 20 failures")
+	}
+	if resp := <-doneBlk; !strings.Contains(resp, "429 Too Many Requests") {
+		t.Fatalf("expected 429 Too Many Requests response, got %q", resp)
+	}
+
+	// 2. SOCKS5 Auth brute-force rate limit
+	s5 := NewSock5ModeServer(dialBridge{}, &file.Tunnel{
+		Client: &file.Client{Id: 1, Cnf: &file.Config{U: "suser", P: "spass"}},
+		Target: &file.Target{},
+		Flow:   &file.Flow{},
+	})
+	for i := 0; i < 20; i++ {
+		a, b := net.Pipe()
+		go func() {
+			_, _ = a.Write([]byte{1, 5, 's', 'u', 's', 'e', 'r', 5, 'w', 'r', 'o', 'n', 'g'})
+			_, _ = io.ReadAll(a)
+			_ = a.Close()
+		}()
+		_ = s5.Auth(b)
+		_ = b.Close()
+	}
+	a2, b2 := net.Pipe()
+	go func() {
+		var rep [2]byte
+		_, _ = io.ReadFull(a2, rep[:])
+		_ = a2.Close()
+	}()
+	if err := s5.Auth(b2); err == nil || !strings.Contains(err.Error(), "too many") {
+		t.Fatalf("expected SOCKS5 auth to block after 20 failures, got %v", err)
+	}
+	_ = b2.Close()
+
+	// 3. Concurrent Task mutation vs Sock5ModeServer / UdpModeServer reads (race test)
+	raceTask := &file.Tunnel{
+		Id:       91,
+		Mode:     "socks5",
+		ServerIp: "127.0.0.1",
+		Port:     0,
+		Client:   &file.Client{Id: 91, Status: true, Cnf: &file.Config{U: "u", P: "p"}, Flow: &file.Flow{}},
+		Target:   &file.Target{TargetStr: "127.0.0.1:80"},
+		Flow:     &file.Flow{},
+	}
+	s5Race := NewSock5ModeServer(dialBridge{}, raceTask)
+	udpRace := NewUdpModeServer(dialBridge{}, raceTask)
+	var rwg sync.WaitGroup
+	rwg.Add(3)
+	go func() {
+		defer rwg.Done()
+		for i := 0; i < 50; i++ {
+			raceTask.Lock()
+			raceTask.ServerIp = "127.0.0.1"
+			raceTask.Flow = &file.Flow{}
+			raceTask.Unlock()
+		}
+	}()
+	go func() {
+		defer rwg.Done()
+		for i := 0; i < 20; i++ {
+			p1, p2 := net.Pipe()
+			go func() {
+				_, _ = p1.Write([]byte{5, 1, UserPassAuth})
+				var g [2]byte
+				_, _ = io.ReadFull(p1, g[:])
+				_ = p1.Close()
+			}()
+			s5Race.HandleConn(p2)
+			_ = p2.Close()
+		}
+	}()
+	go func() {
+		defer rwg.Done()
+		_ = udpRace.Start()
+	}()
+	time.Sleep(40 * time.Millisecond)
+	_ = udpRace.Close()
+	rwg.Wait()
+
+	// 4. HttpsServer.getCertificate resolves custom cert for non-root Location (/api)
+	db := file.InitDbForTest(t.TempDir())
+	tmpCertDir := t.TempDir()
+	certPath := filepath.Join(tmpCertDir, "api.pem")
+	keyPath := filepath.Join(tmpCertDir, "api.key")
+	expectedCert, _, err := crypt.EnsureWebTLSCert(certPath, keyPath, []string{"nonroot.sni.test"})
+	if err != nil {
+		t.Fatalf("EnsureWebTLSCert: %v", err)
+	}
+	// Ensure default cert does not exist so fallback would fail
+	_ = os.Remove(filepath.Join(tmpCertDir, "missing.pem"))
+	_ = db.NewHost(&file.Host{
+		Id:           92,
+		Host:         "nonroot.sni.test",
+		Location:     "/api",
+		Scheme:       "https",
+		CertFilePath: certPath,
+		KeyFilePath:  keyPath,
+		Client:       &file.Client{Id: 92, Status: true},
+		Target:       &file.Target{TargetStr: "127.0.0.1:8080"},
+	})
+	hs := NewHttpsServer(nil, nil, false, 0)
+	gotCert, err := hs.getCertificate(&tls.ClientHelloInfo{ServerName: "nonroot.sni.test"})
+	if err != nil || gotCert == nil || !bytes.Equal(gotCert.Certificate[0], expectedCert.Certificate[0]) {
+		t.Fatalf("expected non-root Location host cert for SNI nonroot.sni.test, got err=%v", err)
+	}
+	_ = common.CONN_TCP
 }

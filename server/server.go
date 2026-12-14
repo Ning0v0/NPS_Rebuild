@@ -12,6 +12,7 @@ import (
 	"github.com/Ning0v0/NPS_Rebuild/bridge"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
@@ -23,6 +24,11 @@ import (
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
 	"github.com/shirou/gopsutil/v3/net"
+)
+
+const (
+	WebServerTaskID      = -1
+	HttpHostServerTaskID = -2
 )
 
 var (
@@ -127,7 +133,11 @@ func DealBridgeTask() {
 		case id := <-Bridge.CloseClient:
 			DelTunnelAndHostByClientId(id, true)
 			if v, ok := file.GetDb().JsonDb.Clients.Load(id); ok {
-				if v.(*file.Client).NoStore {
+				cl := v.(*file.Client)
+				cl.RLock()
+				noStore := cl.NoStore
+				cl.RUnlock()
+				if noStore {
 					_ = file.GetDb().DelClient(id)
 				}
 			}
@@ -157,10 +167,14 @@ func DealBridgeTask() {
 					tTarget.RLock()
 					localProxy := tTarget.LocalProxy
 					tTarget.RUnlock()
+					secretConn := s.Conn
+					if s.Crypt && secretConn != nil && secretConn.Conn != nil {
+						secretConn = conn.NewConn(crypt.NewTlsServerConn(secretConn.Conn))
+					}
 					go func(cli *file.Client, base *proxy.BaseServer, sc *conn.Conn, dst string, fl *file.Flow, lp bool) {
 						defer cli.AddConn()
 						_ = base.DealClient(sc, cli, dst, nil, common.CONN_TCP, nil, fl, lp)
-					}(tClient, bs, s.Conn, targetAddr, tFlow, localProxy)
+					}(tClient, bs, secretConn, targetAddr, tFlow, localProxy)
 				} else {
 					_ = s.Conn.Close()
 					logs.Trace("This key %s cannot be processed,status is close", s.Password)
@@ -199,6 +213,9 @@ func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeD
 	go DealBridgeTask()
 	go dealClientFlow()
 	if svr := NewMode(Bridge, cnf); svr != nil {
+		if cnf != nil && cnf.Mode == "webServer" && cnf.Id == 0 {
+			cnf.Id = WebServerTaskID
+		}
 		RunList.Store(cnf.Id, svr)
 		if err := svr.Start(); err != nil {
 			logs.Error(err)
@@ -239,6 +256,7 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 	case "webServer":
 		InitFromCsv()
 		t := &file.Tunnel{
+			Id:     HttpHostServerTaskID,
 			Port:   0,
 			Mode:   "httpHostServer",
 			Status: true,
@@ -298,6 +316,9 @@ func AddTask(t *file.Tunnel) error {
 			go flowSession(time.Minute * time.Duration(minute))
 		})
 	}
+	if t.Mode == "httpHostServer" && t.Id == 0 {
+		t.Id = HttpHostServerTaskID
+	}
 	if svr := NewMode(Bridge, t); svr != nil {
 		t.RLock()
 		tMode := t.Mode
@@ -319,6 +340,12 @@ func AddTask(t *file.Tunnel) error {
 				return
 			}
 		}(tID, tCli)
+		if rs, ok := svr.(proxy.ReadyService); ok {
+			if err := rs.WaitReady(); err != nil {
+				RunList.Delete(tID)
+				return err
+			}
+		}
 	} else {
 		return errors.New("the mode is not correct")
 	}
@@ -462,11 +489,16 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 	var ids []int
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*file.Tunnel)
-		if justDelNoStore && !v.NoStore {
+		v.RLock()
+		noStore := v.NoStore
+		vc := v.Client
+		vid := v.Id
+		v.RUnlock()
+		if justDelNoStore && !noStore {
 			return true
 		}
-		if v.Client != nil && v.Client.Id == clientId {
-			ids = append(ids, v.Id)
+		if vc != nil && vc.Id == clientId {
+			ids = append(ids, vid)
 		}
 		return true
 	})
@@ -476,11 +508,16 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 	ids = ids[:0]
 	file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*file.Host)
-		if justDelNoStore && !v.NoStore {
+		v.RLock()
+		noStore := v.NoStore
+		vc := v.Client
+		vid := v.Id
+		v.RUnlock()
+		if justDelNoStore && !noStore {
 			return true
 		}
-		if v.Client != nil && v.Client.Id == clientId {
-			ids = append(ids, v.Id)
+		if vc != nil && vc.Id == clientId {
+			ids = append(ids, vid)
 		}
 		return true
 	})

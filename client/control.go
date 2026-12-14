@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -15,12 +16,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/config"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
+	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/beego/beego/v2/core/logs"
 	kcp "github.com/xtaci/kcp-go/v5"
@@ -87,6 +90,18 @@ func GetTaskStatus(path string) {
 
 var errAdd = errors.New("The server returned an error, which port or host may have been occupied or not allowed to open.")
 
+var bridgeTLSEnabled atomic.Bool
+
+// SetBridgeTLS enables or disables TLS transport wrapping on client-to-bridge connections.
+func SetBridgeTLS(enabled bool) {
+	bridgeTLSEnabled.Store(enabled)
+}
+
+// IsBridgeTLS reports whether client-to-bridge control/tunnel transport uses TLS.
+func IsBridgeTLS() bool {
+	return bridgeTLSEnabled.Load()
+}
+
 func StartFromFile(path string) {
 	first := true
 	cnf, err := config.NewConfig(path)
@@ -98,6 +113,9 @@ func StartFromFile(path string) {
 		logs.Error("Config file %s missing [common] section", path)
 		os.Exit(1)
 	}
+	if cnf.CommonConfig.BridgeTLS {
+		SetBridgeTLS(true)
+	}
 	if !crypt.IsClientTlsVerifyEnabled() && cnf.CommonConfig.TlsCAFile != "" {
 		srvName := crypt.EffectiveTLSServerName(cnf.CommonConfig.TlsServerName, cnf.CommonConfig.Server)
 		if err := crypt.InitClientTls(cnf.CommonConfig.TlsCAFile, srvName); err != nil {
@@ -105,6 +123,17 @@ func StartFromFile(path string) {
 			os.Exit(1)
 		}
 		logs.Info("strict server TLS certificate verification enabled using CA %s", cnf.CommonConfig.TlsCAFile)
+	}
+	if cnf.CommonConfig.TlsCertFingerprint != "" {
+		if err := crypt.InitClientTlsFingerprint(cnf.CommonConfig.TlsCertFingerprint); err != nil {
+			logs.Error("Config file %s TLS fingerprint error: %v", path, err)
+			os.Exit(1)
+		}
+		logs.Info("server TLS certificate SHA-256 fingerprint pinning enabled")
+	}
+	useCrypt := cnf.CommonConfig.Client != nil && cnf.CommonConfig.Client.Cnf != nil && cnf.CommonConfig.Client.Cnf.Crypt
+	if (useCrypt || IsBridgeTLS()) && !crypt.IsClientTlsVerifyEnabled() {
+		logs.Warn("SECURITY WARNING: crypt=true or bridge_tls=true is running without strict server TLS verification; configure tls_ca or tls_cert_fingerprint to prevent MITM attacks")
 	}
 	logs.Info("Loading configuration file %s successfully", path)
 
@@ -170,21 +199,27 @@ re:
 	}
 
 	//send  task to server
+	var fileTasks []*file.Tunnel
 	for _, v := range cnf.Tasks {
 		if _, err := c.SendInfo(v, common.NEW_TASK); err != nil {
 			_ = c.Close()
+			CloseLocalServer()
 			logs.Error(err)
 			goto re
 		}
 		if !c.GetAddStatus() {
 			_ = c.Close()
+			CloseLocalServer()
 			logs.Error(errAdd, v.Ports, v.Remark)
 			goto re
 		}
 		if v.Mode == "file" {
-			//start local file server
-			go startLocalFileServer(cnf.CommonConfig, v, vkey)
+			fileTasks = append(fileTasks, v)
 		}
+	}
+	for _, v := range fileTasks {
+		//start local file server only after all tasks are accepted
+		go startLocalFileServer(cnf.CommonConfig, v, vkey)
 	}
 
 	//create local server secret or p2p
@@ -244,6 +279,9 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 		}
 	}()
 	_ = connection.SetDeadline(time.Now().Add(time.Second * 10))
+	if IsBridgeTLS() {
+		connection = crypt.NewTlsClientConn(connection)
+	}
 	c := conn.NewConn(connection)
 	if _, err := c.Write([]byte(common.CONN_TEST)); err != nil {
 		return nil, err
@@ -263,7 +301,15 @@ func NewConn(tp string, vkey string, server string, connType string, proxyUrl st
 		logs.Error("The client does not match the server version. The current core version of the client is", version.GetVersion())
 		return nil, errors.New("client core version does not match server")
 	}
-	if _, err := c.Write([]byte(common.Getverifyval(vkey))); err != nil {
+	if _, err := c.Write([]byte(common.BRIDGE_CHALLENGE)); err != nil {
+		return nil, err
+	}
+	nonce, err := c.GetShortContent(32)
+	if err != nil {
+		return nil, err
+	}
+	chalResp := crypt.HmacSha256(common.Getverifyval(vkey), string(nonce))
+	if _, err := c.Write([]byte(chalResp)); err != nil {
 		return nil, err
 	}
 	if s, err := c.ReadFlag(); err != nil {
@@ -319,6 +365,45 @@ func basicAuth(username, password string) string {
 	return base64.StdEncoding.EncodeToString([]byte(auth))
 }
 
+const p2pPacketSkewSeconds = 30
+
+func buildP2PPacket(flag, md5Password, sessionNonce string, ts int64) []byte {
+	tsStr := strconv.FormatInt(ts, 10)
+	mac := crypt.HmacSha256(md5Password, flag+"|"+tsStr+"|"+sessionNonce)
+	return []byte(flag + "|" + tsStr + "|" + mac)
+}
+
+func verifyP2PPacket(pkt []byte, md5Password, sessionNonce string, now time.Time) (string, bool) {
+	parts := strings.Split(string(pkt), "|")
+	if len(parts) != 3 {
+		return "", false
+	}
+	flag := parts[0]
+	switch flag {
+	case common.WORK_P2P_CONNECT, common.WORK_P2P_SUCCESS, common.WORK_P2P_END:
+	default:
+		return "", false
+	}
+	ts, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return "", false
+	}
+	diff := now.Unix() - ts
+	if diff < -p2pPacketSkewSeconds || diff > p2pPacketSkewSeconds {
+		return "", false
+	}
+	expected := crypt.HmacSha256(md5Password, flag+"|"+parts[1]+"|"+sessionNonce)
+	if !crypt.ConstantTimeEqual(expected, strings.ToLower(parts[2])) {
+		return "", false
+	}
+	return flag, true
+}
+
+func deriveP2PKCPKey(md5Password, sessionNonce string) []byte {
+	sum := sha256.Sum256([]byte("nps-p2p-kcp|" + md5Password + "|" + sessionNonce))
+	return sum[:]
+}
+
 func getRemoteAddressFromServer(rAddr string, localConn *net.UDPConn, md5Password, role string, add int) error {
 	rAddr, err := getNextAddr(rAddr, add)
 	if err != nil {
@@ -329,13 +414,19 @@ func getRemoteAddressFromServer(rAddr string, localConn *net.UDPConn, md5Passwor
 	if err != nil {
 		return err
 	}
-	if _, err := localConn.WriteTo(common.GetWriteStr(md5Password, role), addr); err != nil {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	mac := crypt.HmacSha256(md5Password, role+"|"+ts)
+	if _, err := localConn.WriteTo(common.GetWriteStr(md5Password, role, ts, mac), addr); err != nil {
 		return err
 	}
 	return nil
 }
 
 func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress string, c net.PacketConn, err error) {
+	return handleP2PUdpWithNonce(localAddr, rAddr, md5Password, role, "")
+}
+
+func handleP2PUdpWithNonce(localAddr, rAddr, md5Password, role, sessionNonce string) (remoteAddress string, c net.PacketConn, err error) {
 	localConn, err := newUdpConnByAddr(localAddr)
 	if err != nil {
 		return
@@ -383,7 +474,7 @@ func handleP2PUdp(localAddr, rAddr, md5Password, role string) (remoteAddress str
 		}
 	}
 	_ = localConn.SetReadDeadline(time.Time{})
-	if remoteAddress, err = sendP2PTestMsg(localConn, remoteAddr1, remoteAddr2, remoteAddr3); err != nil {
+	if remoteAddress, err = sendP2PTestMsg(localConn, remoteAddr1, remoteAddr2, remoteAddr3, md5Password, sessionNonce); err != nil {
 		return
 	}
 	c, err = newUdpConnByAddr(localAddr)
@@ -394,7 +485,7 @@ func udpAddrEqual(a, b *net.UDPAddr) bool {
 	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
 }
 
-func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr3 string) (string, error) {
+func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr3, md5Password, sessionNonce string) (string, error) {
 	logs.Trace(remoteAddr3, remoteAddr2, remoteAddr1)
 	defer localConn.Close()
 	doneCh := make(chan struct{})
@@ -420,7 +511,8 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 			case <-doneCh:
 				return
 			case <-ticker.C:
-				if _, err := localConn.WriteTo([]byte(common.WORK_P2P_CONNECT), remoteUdpAddr); err != nil {
+				pkt := buildP2PPacket(common.WORK_P2P_CONNECT, md5Password, sessionNonce, time.Now().Unix())
+				if _, err := localConn.WriteTo(pkt, remoteUdpAddr); err != nil {
 					return
 				}
 			}
@@ -445,7 +537,8 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 						case <-doneCh:
 							return
 						case <-ticker.C:
-							if _, err := localConn.WriteTo([]byte(common.WORK_P2P_CONNECT), remoteUdpAddr); err != nil {
+							pkt := buildP2PPacket(common.WORK_P2P_CONNECT, md5Password, sessionNonce, time.Now().Unix())
+							if _, err := localConn.WriteTo(pkt, remoteUdpAddr); err != nil {
 								return
 							}
 						}
@@ -460,7 +553,7 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 		}()
 	}
 
-	buf := make([]byte, 10)
+	buf := make([]byte, 256)
 	for {
 		localConn.SetReadDeadline(time.Now().Add(time.Second * 10))
 		n, addr, err := localConn.ReadFromUDP(buf)
@@ -468,10 +561,15 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 		if err != nil {
 			break
 		}
-		switch string(buf[:n]) {
+		flag, ok := verifyP2PPacket(buf[:n], md5Password, sessionNonce, time.Now())
+		if !ok {
+			continue
+		}
+		switch flag {
 		case common.WORK_P2P_SUCCESS:
+			pkt := buildP2PPacket(common.WORK_P2P_END, md5Password, sessionNonce, time.Now().Unix())
 			for i := 20; i > 0; i-- {
-				if _, err = localConn.WriteTo([]byte(common.WORK_P2P_END), addr); err != nil {
+				if _, err = localConn.WriteTo(pkt, addr); err != nil {
 					return "", err
 				}
 			}
@@ -484,7 +582,8 @@ func sendP2PTestMsg(localConn *net.UDPConn, remoteAddr1, remoteAddr2, remoteAddr
 			go func() {
 				for i := 20; i > 0; i-- {
 					logs.Trace("try send receive success packet to target %s", peerAddr.String())
-					if _, wErr := localConn.WriteTo([]byte(common.WORK_P2P_SUCCESS), peerAddr); wErr != nil {
+					pkt := buildP2PPacket(common.WORK_P2P_SUCCESS, md5Password, sessionNonce, time.Now().Unix())
+					if _, wErr := localConn.WriteTo(pkt, peerAddr); wErr != nil {
 						return
 					}
 					select {

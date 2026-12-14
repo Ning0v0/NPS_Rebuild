@@ -18,6 +18,7 @@ type ProcessFunc func(c *conn.Conn, s *TunnelModeServer) error
 
 type TunnelModeServer struct {
 	BaseServer
+	ReadyState
 	process  ProcessFunc
 	mu       sync.Mutex
 	listener net.Listener
@@ -32,8 +33,19 @@ func NewTunnelModeServer(process ProcessFunc, bridge NetBridge, task *file.Tunne
 	return s
 }
 
-func (s *TunnelModeServer) Start() error {
-	l, err := net.Listen("tcp", net.JoinHostPort(s.Task.ServerIp, strconv.Itoa(s.Task.Port)))
+func (s *TunnelModeServer) Start() (retErr error) {
+	defer func() {
+		s.SignalReady(retErr)
+	}()
+	if s.Task == nil {
+		return errors.New("tunnel task not configured")
+	}
+	s.Task.RLock()
+	serverIP := s.Task.ServerIp
+	port := s.Task.Port
+	s.Task.RUnlock()
+
+	l, err := net.Listen("tcp", net.JoinHostPort(serverIP, strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}
@@ -45,20 +57,31 @@ func (s *TunnelModeServer) Start() error {
 	}
 	s.listener = l
 	s.mu.Unlock()
+	s.SignalReady(nil)
 	conn.Accept(l, func(c net.Conn) {
-		if err := s.CheckFlowAndConnNum(s.Task.Client); err != nil {
-			logs.Warn("client id %d, task id %d,error %s, when tcp connection", s.Task.Client.Id, s.Task.Id, err.Error())
+		s.Task.RLock()
+		taskClient := s.Task.Client
+		taskID := s.Task.Id
+		taskPort := s.Task.Port
+		s.Task.RUnlock()
+		if taskClient == nil {
 			_ = c.Close()
 			return
 		}
-		logs.Trace("new tcp connection,local port %d,client %d,remote address %s", s.Task.Port, s.Task.Client.Id, c.RemoteAddr())
+		if err := s.CheckFlowAndConnNum(taskClient); err != nil {
+			logs.Warn("client id %d, task id %d,error %s, when tcp connection", taskClient.Id, taskID, err.Error())
+			_ = c.Close()
+			return
+		}
+		logs.Trace("new tcp connection,local port %d,client %d,remote address %s", taskPort, taskClient.Id, c.RemoteAddr())
 		_ = s.process(conn.NewConn(c), s)
-		s.Task.Client.AddConn()
+		taskClient.AddConn()
 	})
 	return nil
 }
 
 func (s *TunnelModeServer) Close() error {
+	s.SignalReady(net.ErrClosed)
 	s.mu.Lock()
 	s.closed = true
 	l := s.listener

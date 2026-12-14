@@ -5,6 +5,17 @@ import "time"
 type Secret struct {
 	Password string
 	Conn     *Conn
+	Crypt    bool
+}
+
+// P2PSessionMeta carries server-authorized P2P target policy, encryption flag,
+// and per-session nonce for authenticated UDP hole-punching and KCP keying.
+type P2PSessionMeta struct {
+	Targets        []string `json:"targets,omitempty"`
+	AllowAnyTarget bool     `json:"allow_any_target,omitempty"`
+	AllowUDP5      bool     `json:"allow_udp5,omitempty"`
+	Crypt          bool     `json:"crypt,omitempty"`
+	Nonce          string   `json:"nonce,omitempty"`
 }
 
 func NewSecret(p string, conn *Conn) *Secret {

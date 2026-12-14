@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -82,6 +83,10 @@ func isConfigCompress(cfg *config.CommonConfig) bool {
 	return cfg != nil && cfg.Client != nil && cfg.Client.Cnf != nil && cfg.Client.Cnf.Compress
 }
 
+func isConfigCrypt(cfg *config.CommonConfig) bool {
+	return cfg != nil && cfg.Client != nil && cfg.Client.Cnf != nil && cfg.Client.Cnf.Crypt
+}
+
 func (b *p2pSession) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (target net.Conn, err error) {
 	var mux *nps_mux.Mux
 	for i := 0; i < 40; i++ {
@@ -156,6 +161,14 @@ func CloseLocalServer() {
 }
 
 func startLocalFileServer(config *config.CommonConfig, t *file.Tunnel, vkey string) {
+	lock.RLock()
+	stopCh := localStopCh
+	lock.RUnlock()
+	select {
+	case <-stopCh:
+		return
+	default:
+	}
 	remoteConn, err := NewConn(config.Tp, vkey, config.Server, common.WORK_FILE, config.ProxyUrl)
 	if err != nil {
 		logs.Error("Local connection server failed ", err.Error())
@@ -175,6 +188,16 @@ func startLocalFileServer(config *config.CommonConfig, t *file.Tunnel, vkey stri
 	}
 	listener := nps_mux.NewMux(remoteConn.Conn, tp, config.DisconnectTime)
 	defer listener.Close()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-stopCh:
+			_ = srv.Close()
+			_ = listener.Close()
+		case <-done:
+		}
+	}()
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		logs.Error(err)
 	}
@@ -331,7 +354,12 @@ func handleUdpMonitor(sess *p2pSession, config *config.CommonConfig, l *config.L
 }
 
 func handleSecret(localTcpConn net.Conn, config *config.CommonConfig, l *config.LocalServer) {
-	remoteConn, err := NewConn(config.Tp, config.VKey, config.Server, common.WORK_SECRET, config.ProxyUrl)
+	useCrypt := isConfigCrypt(config)
+	workFlag := common.WORK_SECRET
+	if useCrypt {
+		workFlag = common.WORK_SECRET_CRYPT
+	}
+	remoteConn, err := NewConn(config.Tp, config.VKey, config.Server, workFlag, config.ProxyUrl)
 	if err != nil {
 		logs.Error("Local connection server failed ", err.Error())
 		_ = localTcpConn.Close()
@@ -343,7 +371,7 @@ func handleSecret(localTcpConn net.Conn, config *config.CommonConfig, l *config.
 		_ = localTcpConn.Close()
 		return
 	}
-	conn.CopyWaitGroup(remoteConn.Conn, localTcpConn, false, false, nil, nil, false, nil)
+	conn.CopyWaitGroup(remoteConn.Conn, localTcpConn, useCrypt, false, nil, nil, false, nil)
 }
 
 func handleP2PVisitor(sess *p2pSession, localTcpConn net.Conn, config *config.CommonConfig, l *config.LocalServer) {
@@ -376,13 +404,19 @@ func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig,
 		return
 	default:
 	}
-	remoteConn, err := NewConn(config.Tp, config.VKey, config.Server, common.WORK_P2P, config.ProxyUrl)
+	useCrypt := isConfigCrypt(config)
+	workFlag := common.WORK_P2P
+	if useCrypt {
+		workFlag = common.WORK_P2P_CRYPT
+	}
+	remoteConn, err := NewConn(config.Tp, config.VKey, config.Server, workFlag, config.ProxyUrl)
 	if err != nil {
 		logs.Error("Local connection server failed ", err.Error())
 		return
 	}
 	defer remoteConn.Close()
-	if _, err := remoteConn.Write([]byte(crypt.Md5(l.Password))); err != nil {
+	md5Pwd := crypt.Md5(l.Password)
+	if _, err := remoteConn.Write([]byte(md5Pwd)); err != nil {
 		logs.Error("Local connection server failed ", err.Error())
 		return
 	}
@@ -391,7 +425,13 @@ func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig,
 		logs.Error(err)
 		return
 	}
-	remoteAddress, localConn, err := handleP2PUdp(localAddr, string(rAddr), crypt.Md5(l.Password), common.WORK_P2P_VISITOR)
+	var meta conn.P2PSessionMeta
+	_ = remoteConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if metaBytes, mErr := remoteConn.GetShortLenContent(); mErr == nil {
+		_ = json.Unmarshal(metaBytes, &meta)
+	}
+	_ = remoteConn.SetReadDeadline(time.Time{})
+	remoteAddress, localConn, err := handleP2PUdpWithNonce(localAddr, string(rAddr), md5Pwd, common.WORK_P2P_VISITOR, meta.Nonce)
 	if err != nil {
 		logs.Error(err)
 		return
@@ -402,7 +442,16 @@ func newUdpConn(sess *p2pSession, localAddr string, config *config.CommonConfig,
 		return
 	default:
 	}
-	udpTunnel, err := kcp.NewConn(remoteAddress, nil, 150, 3, localConn)
+	var block kcp.BlockCrypt
+	if useCrypt || meta.Crypt {
+		block, err = kcp.NewAESBlockCrypt(deriveP2PKCPKey(md5Pwd, meta.Nonce))
+		if err != nil {
+			logs.Warn("create p2p kcp cipher error: %v", err)
+			_ = localConn.Close()
+			return
+		}
+	}
+	udpTunnel, err := kcp.NewConn(remoteAddress, block, 150, 3, localConn)
 	if err != nil || udpTunnel == nil {
 		logs.Warn(err)
 		_ = localConn.Close()

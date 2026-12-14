@@ -130,6 +130,10 @@ func (s *ClientController) Add() {
 		return
 	}
 	webPass := s.GetString("web_password")
+	if webPass != "" && len(webPass) < minPasswordLength {
+		s.ajaxErr("password must be at least 6 characters")
+		return
+	}
 	if len(webPass) > 72 {
 		s.ajaxErr("password length must not exceed 72 bytes")
 		return
@@ -230,6 +234,10 @@ func (s *ClientController) Edit() {
 		}
 	}
 	newPass := s.GetString("web_password")
+	if newPass != "" && len(newPass) < minPasswordLength {
+		s.ajaxErr("password must be at least 6 characters")
+		return
+	}
 	if len(newPass) > 72 {
 		s.ajaxErr("password length must not exceed 72 bytes")
 		return

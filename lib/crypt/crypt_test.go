@@ -208,3 +208,95 @@ func TestEnsureWebTLSCertAndEffectiveServerName(t *testing.T) {
 		t.Fatalf("expected override.local, got %q", got)
 	}
 }
+
+func TestCertFingerprintPinningAndAesGcm(t *testing.T) {
+	if _, err := NormalizeCertFingerprint("not-hex"); err == nil {
+		t.Fatal("expected error for invalid fingerprint")
+	}
+	rawCert, rawKey, err := generateKeyPair("pin.example.test")
+	if err != nil {
+		t.Fatalf("generateKeyPair: %v", err)
+	}
+	tmp := t.TempDir()
+	certPath := filepath.Join(tmp, "pin.pem")
+	keyPath := filepath.Join(tmp, "pin.key")
+	_ = os.WriteFile(certPath, rawCert, 0600)
+	_ = os.WriteFile(keyPath, rawKey, 0600)
+	if err := InitTlsFromFiles(certPath, keyPath); err != nil {
+		t.Fatalf("InitTlsFromFiles: %v", err)
+	}
+	fp := GetServerCertFingerprint()
+	if len(fp) != 64 {
+		t.Fatalf("expected 64-char hex fingerprint, got %q", fp)
+	}
+	// Accept formatted SHA-256:XX:YY... notation
+	var colonFP string
+	for i := 0; i < len(fp); i += 2 {
+		if i > 0 {
+			colonFP += ":"
+		}
+		colonFP += fp[i : i+2]
+	}
+	if err := InitClientTlsFingerprint("SHA256:" + colonFP); err != nil {
+		t.Fatalf("InitClientTlsFingerprint: %v", err)
+	}
+	defer func() { _ = InitClientTls("", "") }()
+	if !IsClientTlsVerifyEnabled() {
+		t.Fatal("expected IsClientTlsVerifyEnabled() == true when fingerprint is pinned")
+	}
+
+	c1, c2 := net.Pipe()
+	srv := NewTlsServerConn(c1).(*tls.Conn)
+	cli := NewTlsClientConn(c2).(*tls.Conn)
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Handshake() }()
+	if err := cli.Handshake(); err != nil {
+		t.Fatalf("expected pinned fingerprint handshake to succeed: %v", err)
+	}
+	_ = cli.Close()
+	_ = srv.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("server handshake error: %v", err)
+	}
+
+	// Mismatched server cert must fail fingerprint pinning
+	InitTls()
+	c3, c4 := net.Pipe()
+	srvBad := NewTlsServerConn(c3).(*tls.Conn)
+	cliBad := NewTlsClientConn(c4).(*tls.Conn)
+	go func() {
+		_ = srvBad.Handshake()
+		_ = srvBad.Close()
+	}()
+	if err := cliBad.Handshake(); err == nil {
+		t.Fatal("expected fingerprint-pinned TLS client to reject mismatched cert")
+	}
+	_ = cliBad.Close()
+
+	// AES-GCM round-trip, unique nonce, and tamper rejection
+	key := []byte("0123456789abcdef0123456789abcdef")
+	plain := []byte("nps-authenticated-secret-key")
+	ct1, err := AesGcmEncrypt(plain, key)
+	if err != nil {
+		t.Fatalf("AesGcmEncrypt 1: %v", err)
+	}
+	ct2, err := AesGcmEncrypt(plain, key)
+	if err != nil {
+		t.Fatalf("AesGcmEncrypt 2: %v", err)
+	}
+	if bytes.Equal(ct1, ct2) {
+		t.Fatal("expected distinct random nonces for repeated AesGcmEncrypt calls")
+	}
+	pt, err := AesGcmDecrypt(ct1, key)
+	if err != nil || !bytes.Equal(pt, plain) {
+		t.Fatalf("AesGcmDecrypt failed: got %q err=%v", pt, err)
+	}
+	tampered := append([]byte(nil), ct1...)
+	tampered[len(tampered)-1] ^= 0x01
+	if _, err := AesGcmDecrypt(tampered, key); err == nil {
+		t.Fatal("expected AesGcmDecrypt to reject tampered ciphertext")
+	}
+	if _, err := AesGcmDecrypt([]byte("short"), key); err == nil {
+		t.Fatal("expected AesGcmDecrypt to reject truncated ciphertext")
+	}
+}

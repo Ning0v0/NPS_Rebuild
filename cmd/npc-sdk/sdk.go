@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
+	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	"github.com/beego/beego/v2/core/logs"
 )
@@ -18,6 +19,28 @@ var (
 	sdkMu sync.Mutex
 	cl    *client.TRPClient
 )
+
+//export SetTLSCA
+func SetTLSCA(caCertPath, serverName *C.char) int {
+	if err := crypt.InitClientTls(C.GoString(caCertPath), C.GoString(serverName)); err != nil {
+		return 0
+	}
+	return 1
+}
+
+//export SetTLSFingerprint
+func SetTLSFingerprint(fingerprint *C.char) int {
+	if err := crypt.InitClientTlsFingerprint(C.GoString(fingerprint)); err != nil {
+		return 0
+	}
+	return 1
+}
+
+//export SetBridgeTLS
+func SetBridgeTLS(enabled int) int {
+	client.SetBridgeTLS(enabled != 0)
+	return 1
+}
 
 //export StartClientByVerifyKey
 func StartClientByVerifyKey(serverAddr, verifyKey, connType, proxyUrl *C.char) int {

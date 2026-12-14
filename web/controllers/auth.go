@@ -3,6 +3,7 @@ package controllers
 import (
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -51,8 +52,28 @@ func (s *AuthController) GetAuthKey() {
 	}
 	authKey := beego.AppConfig.DefaultString("auth_key", "")
 	cryptKey := beego.AppConfig.DefaultString("auth_crypt_key", "")
-	if authKey == "" || len(cryptKey) != 16 || cryptKey == defaultAuthCryptKey {
+	reqCryptType := strings.ToLower(strings.TrimSpace(s.GetString("crypt_type")))
+	if reqCryptType == "" {
+		reqCryptType = strings.ToLower(strings.TrimSpace(beego.AppConfig.DefaultString("auth_crypt_type", "")))
+	}
+	useGCM := reqCryptType == "aes-gcm" || reqCryptType == "aes gcm"
+	validKeyLen := len(cryptKey) == 16
+	if useGCM {
+		validKeyLen = len(cryptKey) == 16 || len(cryptKey) == 24 || len(cryptKey) == 32
+	}
+	if authKey == "" || !validKeyLen || cryptKey == defaultAuthCryptKey {
 		m["status"] = 0
+		return
+	}
+	if useGCM {
+		b, err := crypt.AesGcmEncrypt([]byte(authKey), []byte(cryptKey))
+		if err != nil {
+			m["status"] = 0
+			return
+		}
+		m["status"] = 1
+		m["crypt_auth_key"] = hex.EncodeToString(b)
+		m["crypt_type"] = "aes-gcm"
 		return
 	}
 	b, err := crypt.AesEncrypt([]byte(authKey), []byte(cryptKey))

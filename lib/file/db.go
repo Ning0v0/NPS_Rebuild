@@ -127,6 +127,41 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 	return 0, errors.New("not found")
 }
 
+// GetIdByChallengeResponse verifies HMAC-SHA256(md5(vkey), nonce) against active clients
+// so the bridge never transmits reusable static md5(vkey) tokens on the wire.
+func (s *DbUtils) GetIdByChallengeResponse(responseHex, nonce, addr string) (id int, err error) {
+	if responseHex == "" || nonce == "" {
+		return 0, errors.New("not found")
+	}
+	candidate := strings.ToLower(strings.TrimSpace(responseHex))
+	var matched *Client
+	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
+		v := value.(*Client)
+		v.RLock()
+		active := v.Status && v.VerifyKey != ""
+		vkey := v.VerifyKey
+		cid := v.Id
+		v.RUnlock()
+		if active {
+			expected := crypt.HmacSha256(common.Getverifyval(vkey), nonce)
+			if crypt.ConstantTimeEqual(expected, candidate) {
+				id = cid
+				matched = v
+				return false
+			}
+		}
+		return true
+	})
+	if matched != nil {
+		remoteIP := common.GetIpByAddr(addr)
+		matched.Lock()
+		matched.Addr = remoteIP
+		matched.Unlock()
+		return id, nil
+	}
+	return 0, errors.New("not found")
+}
+
 func (s *DbUtils) NewTask(t *Tunnel) (err error) {
 	return s.newTaskLocked(t, false)
 }
@@ -141,7 +176,7 @@ func (s *DbUtils) newTaskLocked(t *Tunnel, enforceQuota bool) (err error) {
 	defer s.writeMu.Unlock()
 	if enforceQuota && t.Client != nil {
 		maxTun := t.Client.GetMaxTunnelNum()
-		if maxTun != 0 && t.Client.GetTunnelNum() >= maxTun {
+		if maxTun != 0 && (t.Client.GetTunnelNum()+t.Client.GetHostNum()) >= maxTun {
 			return errors.New("The number of tunnels exceeds the limit")
 		}
 	}
@@ -218,6 +253,71 @@ func (s *DbUtils) UpdateTask(t *Tunnel) error {
 	s.JsonDb.Tasks.Store(t.Id, t)
 	s.JsonDb.IndexTask(t)
 	s.JsonDb.StoreTasksToJsonFile()
+	return nil
+}
+
+// EditTaskAtomic atomically validates target client quota and secret/p2p password uniqueness
+// under writeMu, applies mutate under t.Lock(), re-indexes, and persists to disk.
+func (s *DbUtils) EditTaskAtomic(t *Tunnel, newClient *Client, newMode, newPassword string, mutate func(*Tunnel)) error {
+	if t == nil {
+		return errors.New("tunnel not found")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	t.RLock()
+	oldClient := t.Client
+	tid := t.Id
+	t.RUnlock()
+	if newClient != nil && (oldClient == nil || oldClient.Id != newClient.Id) {
+		maxTun := newClient.GetMaxTunnelNum()
+		if maxTun != 0 && (newClient.GetTunnelNum()+newClient.GetHostNum()) >= maxTun {
+			return errors.New("The number of tunnels exceeds the limit")
+		}
+	}
+	if (newMode == "secret" || newMode == "p2p") && !s.VerifySecretPassword(newPassword, tid) {
+		return errors.New("secret/p2p password must be non-empty and unique")
+	}
+	t.Lock()
+	mutate(t)
+	t.Unlock()
+	s.JsonDb.Tasks.Store(tid, t)
+	s.JsonDb.IndexTask(t)
+	s.JsonDb.StoreTasksToJsonFile()
+	return nil
+}
+
+// EditHostAtomic atomically validates target client quota and host uniqueness under writeMu,
+// applies mutate under h.Lock(), and persists to disk.
+func (s *DbUtils) EditHostAtomic(h *Host, newClient *Client, newHost, newLocation, newScheme string, mutate func(*Host)) error {
+	if h == nil {
+		return errors.New("host not found")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	h.RLock()
+	oldClient := h.Client
+	hid := h.Id
+	h.RUnlock()
+	if newClient != nil && (oldClient == nil || oldClient.Id != newClient.Id) {
+		maxTun := newClient.GetMaxTunnelNum()
+		if maxTun != 0 && (newClient.GetTunnelNum()+newClient.GetHostNum()) >= maxTun {
+			return errors.New("The number of tunnels exceeds the limit")
+		}
+	}
+	tmpHost := &Host{
+		Id:       hid,
+		Host:     newHost,
+		Location: newLocation,
+		Scheme:   newScheme,
+	}
+	if s.IsHostExist(tmpHost) {
+		return errors.New("host has exist")
+	}
+	h.Lock()
+	mutate(h)
+	h.Unlock()
+	s.JsonDb.Hosts.Store(hid, h)
+	s.JsonDb.StoreHostToJsonFile()
 	return nil
 }
 
@@ -313,8 +413,23 @@ func MatchHost(pattern, reqHost string) bool {
 }
 
 func (s *DbUtils) NewHost(t *Host) error {
+	return s.newHostLocked(t, false)
+}
+
+// NewHostWithQuota atomically enforces t.Client.MaxTunnelNum across tunnels and hosts under writeMu.
+func (s *DbUtils) NewHostWithQuota(t *Host) error {
+	return s.newHostLocked(t, true)
+}
+
+func (s *DbUtils) newHostLocked(t *Host, enforceQuota bool) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if enforceQuota && t.Client != nil {
+		maxTun := t.Client.GetMaxTunnelNum()
+		if maxTun != 0 && (t.Client.GetTunnelNum()+t.Client.GetHostNum()) >= maxTun {
+			return errors.New("The number of tunnels exceeds the limit")
+		}
+	}
 	if !IsValidHostPattern(t.Host) {
 		return errors.New("invalid host pattern")
 	}
@@ -630,4 +745,63 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 	}
 	err = errors.New("The host could not be parsed")
 	return
+}
+
+// GetCertHostBySNI looks up a Host matching serverName for TLS SNI certificate selection
+// regardless of Location path, preferring hosts with configured CertFilePath/KeyFilePath
+// and exact host matches over wildcard matches.
+func (s *DbUtils) GetCertHostBySNI(serverName string) (*Host, error) {
+	host := common.GetIpByAddr(serverName)
+	if host == "" {
+		return nil, errors.New("The host could not be parsed")
+	}
+	var best *Host
+	bestHasCert := false
+	bestExact := false
+	bestRootLoc := false
+	s.JsonDb.Hosts.Range(func(key, value interface{}) bool {
+		v := value.(*Host)
+		v.RLock()
+		isClose := v.IsClose
+		scheme := v.Scheme
+		pattern := v.Host
+		loc := NormalizeLocation(v.Location)
+		hasCert := strings.TrimSpace(v.CertFilePath) != "" && strings.TrimSpace(v.KeyFilePath) != ""
+		vid := v.Id
+		v.RUnlock()
+		if isClose {
+			return true
+		}
+		if !strings.EqualFold(scheme, "all") && !strings.EqualFold(scheme, "https") {
+			return true
+		}
+		if !MatchHost(pattern, host) {
+			return true
+		}
+		isExact := !strings.Contains(pattern, "*")
+		isRoot := loc == "/"
+		better := false
+		if best == nil {
+			better = true
+		} else if hasCert != bestHasCert {
+			better = hasCert
+		} else if isExact != bestExact {
+			better = isExact
+		} else if isRoot != bestRootLoc {
+			better = isRoot
+		} else if vid < best.Id {
+			better = true
+		}
+		if better {
+			best = v
+			bestHasCert = hasCert
+			bestExact = isExact
+			bestRootLoc = isRoot
+		}
+		return true
+	})
+	if best != nil {
+		return best, nil
+	}
+	return nil, errors.New("The host could not be parsed")
 }

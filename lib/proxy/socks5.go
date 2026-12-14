@@ -48,6 +48,7 @@ const (
 
 type Sock5ModeServer struct {
 	BaseServer
+	ReadyState
 	mu       sync.Mutex
 	listener net.Listener
 	closed   bool
@@ -159,14 +160,29 @@ func (s *Sock5ModeServer) doConnect(c net.Conn, command uint8) {
 		ltype = common.CONN_UDP
 	}
 	var localProxy bool
-	if s.Task.Target != nil {
-		s.Task.Target.RLock()
-		localProxy = s.Task.Target.LocalProxy
-		s.Task.Target.RUnlock()
+	var taskClient *file.Client
+	var taskTarget *file.Target
+	var taskFlow *file.Flow
+	if s.Task != nil {
+		s.Task.RLock()
+		taskClient = s.Task.Client
+		taskTarget = s.Task.Target
+		taskFlow = s.Task.Flow
+		s.Task.RUnlock()
 	}
-	_ = s.DealClient(conn.NewConn(c), s.Task.Client, addr, nil, ltype, func() {
+	if taskClient == nil {
+		s.sendReply(c, serverFailure)
+		_ = c.Close()
+		return
+	}
+	if taskTarget != nil {
+		taskTarget.RLock()
+		localProxy = taskTarget.LocalProxy
+		taskTarget.RUnlock()
+	}
+	_ = s.DealClient(conn.NewConn(c), taskClient, addr, nil, ltype, func() {
 		s.sendReply(c, Succeeded)
-	}, s.Task.Flow, localProxy)
+	}, taskFlow, localProxy)
 }
 
 func (s *Sock5ModeServer) handleConnect(c net.Conn) {
@@ -194,7 +210,22 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 	_ = c.SetDeadline(time.Time{})
 	logs.Trace("socks5 udp associate request %s:%d", host, port)
 
-	replyAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(s.Task.ServerIp, "0"))
+	var taskServerIP string
+	var taskClient *file.Client
+	var taskFlow *file.Flow
+	if s.Task != nil {
+		s.Task.RLock()
+		taskServerIP = s.Task.ServerIp
+		taskClient = s.Task.Client
+		taskFlow = s.Task.Flow
+		s.Task.RUnlock()
+	}
+	if taskClient == nil {
+		s.sendReply(c, serverFailure)
+		return
+	}
+
+	replyAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(taskServerIP, "0"))
 	if err != nil {
 		s.sendReply(c, serverFailure)
 		logs.Error("build local reply addr error", err)
@@ -226,12 +257,12 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 
 	// UDP5 frames are carried over raw mux.conn without nested TLS/Snappy wrapping on client/server.
 	link := conn.NewLink("udp5", "", false, false, c.RemoteAddr().String(), false)
-	rawTarget, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
+	rawTarget, err := s.Bridge.SendLinkInfo(taskClient.Id, link, s.Task)
 	if err != nil {
-		logs.Warn("get connection from client id %d error %s", s.Task.Client.Id, err.Error())
+		logs.Warn("get connection from client id %d error %s", taskClient.Id, err.Error())
 		return
 	}
-	target := rate.NewRateConn(rawTarget, s.Task.Client.GetRate())
+	target := rate.NewRateConn(rawTarget, taskClient.GetRate())
 	defer target.Close()
 
 	var clientAddrMu sync.Mutex
@@ -266,8 +297,8 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 				logs.Error("write data to client error", err.Error())
 				return
 			}
-			if s.Task.Flow != nil {
-				s.Task.Flow.Add(int64(n), 0)
+			if taskFlow != nil {
+				taskFlow.Add(int64(n), 0)
 			}
 		}
 	}()
@@ -301,8 +332,8 @@ func (s *Sock5ModeServer) handleUDP(c net.Conn) {
 				logs.Warn("write data to user", err.Error())
 				return
 			}
-			if s.Task.Flow != nil {
-				s.Task.Flow.Add(0, int64(l))
+			if taskFlow != nil {
+				taskFlow.Add(0, int64(l))
 			}
 		}
 	}()
@@ -338,12 +369,20 @@ func (s *Sock5ModeServer) HandleConn(c net.Conn) {
 		return
 	}
 	var clientHasCreds bool
-	if s.Task.Client != nil {
-		s.Task.Client.RLock()
-		clientHasCreds = s.Task.Client.Cnf != nil && s.Task.Client.Cnf.U != "" && s.Task.Client.Cnf.P != ""
-		s.Task.Client.RUnlock()
+	var taskClient *file.Client
+	var taskMulti *file.MultiAccount
+	if s.Task != nil {
+		s.Task.RLock()
+		taskClient = s.Task.Client
+		taskMulti = s.Task.MultiAccount
+		s.Task.RUnlock()
 	}
-	needAuth := clientHasCreds || (s.Task.MultiAccount != nil && len(s.Task.MultiAccount.AccountMap) > 0)
+	if taskClient != nil {
+		taskClient.RLock()
+		clientHasCreds = taskClient.Cnf != nil && taskClient.Cnf.U != "" && taskClient.Cnf.P != ""
+		taskClient.RUnlock()
+	}
+	needAuth := clientHasCreds || (taskMulti != nil && len(taskMulti.AccountMap) > 0)
 	requiredMethod := byte(0)
 	if needAuth {
 		requiredMethod = UserPassAuth
@@ -382,6 +421,14 @@ func (s *Sock5ModeServer) HandleConn(c net.Conn) {
 }
 
 func (s *Sock5ModeServer) Auth(c net.Conn) error {
+	remoteAddr := ""
+	if c != nil && c.RemoteAddr() != nil {
+		remoteAddr = c.RemoteAddr().String()
+	}
+	if s.isProxyAuthBlocked(remoteAddr) {
+		_, _ = c.Write([]byte{userAuthVersion, authFailure})
+		return errors.New("too many failed auth attempts")
+	}
 	header := []byte{0, 0}
 	if _, err := io.ReadFull(c, header); err != nil {
 		return err
@@ -404,35 +451,57 @@ func (s *Sock5ModeServer) Auth(c net.Conn) error {
 	}
 
 	var U, P string
-	if s.Task.MultiAccount != nil && len(s.Task.MultiAccount.AccountMap) > 0 {
+	var taskClient *file.Client
+	var taskMulti *file.MultiAccount
+	if s.Task != nil {
+		s.Task.RLock()
+		taskClient = s.Task.Client
+		taskMulti = s.Task.MultiAccount
+		s.Task.RUnlock()
+	}
+	if taskMulti != nil && len(taskMulti.AccountMap) > 0 {
 		U = string(user)
 		var ok bool
-		P, ok = s.Task.MultiAccount.AccountMap[U]
+		P, ok = taskMulti.AccountMap[U]
 		if !ok {
+			s.recordProxyAuthFail(remoteAddr)
 			_, _ = c.Write([]byte{userAuthVersion, authFailure})
 			return errors.New("auth failed")
 		}
-	} else if s.Task.Client != nil {
-		s.Task.Client.RLock()
-		if s.Task.Client.Cnf != nil {
-			U = s.Task.Client.Cnf.U
-			P = s.Task.Client.Cnf.P
+	} else if taskClient != nil {
+		taskClient.RLock()
+		if taskClient.Cnf != nil {
+			U = taskClient.Cnf.U
+			P = taskClient.Cnf.P
 		}
-		s.Task.Client.RUnlock()
+		taskClient.RUnlock()
 	}
 
 	if crypt.ConstantTimeEqual(string(user), U) && crypt.ConstantTimeEqual(string(pass), P) {
+		s.clearProxyAuthFail(remoteAddr)
 		if _, err := c.Write([]byte{userAuthVersion, AuthSuccess}); err != nil {
 			return err
 		}
 		return nil
 	}
+	s.recordProxyAuthFail(remoteAddr)
 	_, _ = c.Write([]byte{userAuthVersion, authFailure})
 	return errors.New("auth failed")
 }
 
-func (s *Sock5ModeServer) Start() error {
-	l, err := net.Listen("tcp", net.JoinHostPort(s.Task.ServerIp, strconv.Itoa(s.Task.Port)))
+func (s *Sock5ModeServer) Start() (retErr error) {
+	defer func() {
+		s.SignalReady(retErr)
+	}()
+	if s.Task == nil {
+		return errors.New("socks5 task not configured")
+	}
+	s.Task.RLock()
+	serverIP := s.Task.ServerIp
+	port := s.Task.Port
+	s.Task.RUnlock()
+
+	l, err := net.Listen("tcp", net.JoinHostPort(serverIP, strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}
@@ -444,15 +513,24 @@ func (s *Sock5ModeServer) Start() error {
 	}
 	s.listener = l
 	s.mu.Unlock()
+	s.SignalReady(nil)
 	conn.Accept(l, func(c net.Conn) {
-		if err := s.CheckFlowAndConnNum(s.Task.Client); err != nil {
-			logs.Warn("client id %d, task id %d, error %s, when socks5 connection", s.Task.Client.Id, s.Task.Id, err.Error())
+		s.Task.RLock()
+		taskClient := s.Task.Client
+		taskID := s.Task.Id
+		s.Task.RUnlock()
+		if taskClient == nil {
 			_ = c.Close()
 			return
 		}
-		logs.Trace("New socks5 connection,client %d,remote address %s", s.Task.Client.Id, c.RemoteAddr())
+		if err := s.CheckFlowAndConnNum(taskClient); err != nil {
+			logs.Warn("client id %d, task id %d, error %s, when socks5 connection", taskClient.Id, taskID, err.Error())
+			_ = c.Close()
+			return
+		}
+		logs.Trace("New socks5 connection,client %d,remote address %s", taskClient.Id, c.RemoteAddr())
 		s.HandleConn(c)
-		s.Task.Client.AddConn()
+		taskClient.AddConn()
 	})
 	return nil
 }
@@ -465,6 +543,7 @@ func NewSock5ModeServer(bridge NetBridge, task *file.Tunnel) *Sock5ModeServer {
 }
 
 func (s *Sock5ModeServer) Close() error {
+	s.SignalReady(net.ErrClosed)
 	s.mu.Lock()
 	s.closed = true
 	l := s.listener

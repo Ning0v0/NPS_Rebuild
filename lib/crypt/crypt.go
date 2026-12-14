@@ -10,13 +10,16 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"io"
 	"math/big"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-// AesEncrypt encrypts data using AES-CBC with PKCS5 padding.
+// AesEncrypt encrypts data using legacy AES-CBC with a static IV derived from key[:blockSize].
+// Deprecated: Unauthenticated static-IV CBC; retained only for legacy /auth/getauthkey wire compatibility.
+// Use AesGcmEncrypt for new callers.
 func AesEncrypt(origData, key []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -30,7 +33,9 @@ func AesEncrypt(origData, key []byte) ([]byte, error) {
 	return crypted, nil
 }
 
-// AesDecrypt decrypts AES-CBC encrypted data with strict PKCS5 padding validation.
+// AesDecrypt decrypts legacy AES-CBC encrypted data with strict PKCS5 padding validation.
+// Deprecated: Unauthenticated static-IV CBC; retained only for legacy /auth/getauthkey compatibility.
+// Use AesGcmDecrypt for new callers.
 func AesDecrypt(crypted, key []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -45,6 +50,40 @@ func AesDecrypt(crypted, key []byte) ([]byte, error) {
 	blockMode.CryptBlocks(origData, crypted)
 	err, origData = PKCS5UnPadding(origData)
 	return origData, err
+}
+
+// AesGcmEncrypt encrypts data with AES-GCM using a fresh 12-byte random nonce prepended to the ciphertext.
+func AesGcmEncrypt(origData, key []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nonce, nonce, origData, nil), nil
+}
+
+// AesGcmDecrypt decrypts and authenticates ciphertext produced by AesGcmEncrypt.
+func AesGcmDecrypt(crypted, key []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(crypted) < nonceSize+gcm.Overhead() {
+		return nil, errors.New("invalid ciphertext length")
+	}
+	return gcm.Open(nil, crypted[:nonceSize], crypted[nonceSize:], nil)
 }
 
 // PKCS5Padding pads plaintext to a multiple of blockSize without mutating caller's spare slice capacity.

@@ -1281,12 +1281,20 @@ auth_key = api_secret_change_pass
 	// API key caller must NOT be allowed to change web admin password
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	apiNonce := "nonce-cp-block-1"
-	apiSig := crypt.HmacSha256("api_secret_change_pass", ts+"\n"+apiNonce+"\nPOST\n/index/changepassword")
-	if rr := doReq(http.MethodPost, "/index/changepassword", url.Values{
+	cpForm := url.Values{
 		"old_password":     {"oldpass123"},
 		"new_password":     {"pwned123"},
 		"confirm_password": {"pwned123"},
-	}, nil, map[string]string{"X-NPS-Signature": apiSig, "X-NPS-Timestamp": ts, "X-NPS-Nonce": apiNonce}); rr.Code != http.StatusForbidden {
+	}
+	cpSum := sha256.Sum256([]byte(cpForm.Encode()))
+	cpBodyHex := hex.EncodeToString(cpSum[:])
+	apiSig := crypt.HmacSha256("api_secret_change_pass", ts+"\n"+apiNonce+"\nPOST\n/index/changepassword\n"+cpBodyHex)
+	if rr := doReq(http.MethodPost, "/index/changepassword", cpForm, nil, map[string]string{
+		"X-NPS-Signature":   apiSig,
+		"X-NPS-Timestamp":   ts,
+		"X-NPS-Nonce":       apiNonce,
+		"X-NPS-Body-SHA256": cpBodyHex,
+	}); rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for API-authed POST /index/changepassword, got %d", rr.Code)
 	}
 
@@ -1548,5 +1556,177 @@ allow_user_login = true
 	_ = doReq(http.MethodPost, "/client/del", url.Values{"id": {"53"}}, adminCookies, adminCSRF)
 	if rr := doReq(http.MethodGet, "/index/index", nil, daveCookies, nil); rr.Code != http.StatusFound {
 		t.Fatalf("deleted dave session must be invalidated (302), got %d", rr.Code)
+	}
+}
+
+func TestLocalProxyAdminOnlyHMACQueryBodyAesGcmAndRegistrationQuotas(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_user_login = true
+allow_user_register = true
+allow_local_proxy = true
+auth_key = hmac_query_body_secret
+auth_crypt_key = customgcmkey123456789012
+`)
+	db := file.GetDb()
+	userHash, _ := crypt.HashPassword("userpass123")
+	u := &file.Client{
+		Id:           61,
+		VerifyKey:    "vk-lp-user-61",
+		Status:       true,
+		WebUserName:  "lpuser",
+		WebPassword:  userHash,
+		MaxTunnelNum: 2,
+		Cnf:          &file.Config{},
+		Flow:         &file.Flow{},
+	}
+	_ = db.NewClient(u)
+	defer func() { _ = db.DelClient(u.Id) }()
+
+	uCookies := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"lpuser"}, "password": {"userpass123"}}, nil, nil).Result().Cookies()
+	uPage := doReq(http.MethodGet, "/client/list", nil, uCookies, nil)
+	m := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(uPage.Body.String())
+	if len(m) != 2 {
+		t.Fatal("missing csrf token")
+	}
+	uCSRF := map[string]string{"X-CSRF-Token": m[1]}
+
+	// 1. Non-admin cannot set local_proxy=1 on Add, Edit, AddHost, or EditHost
+	if rr := doReq(http.MethodPost, "/index/add", url.Values{
+		"type":        {"secret"},
+		"password":    {"lp-test-sec"},
+		"local_proxy": {"1"},
+		"target":      {"127.0.0.1:80"},
+	}, uCookies, uCSRF); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin local_proxy=1 on /index/add, got %d", rr.Code)
+	}
+	_ = db.NewTask(&file.Tunnel{Id: 601, Mode: "secret", Password: "lp-existing-sec", Client: u, Target: &file.Target{TargetStr: "127.0.0.1:80"}})
+	if rr := doReq(http.MethodPost, "/index/edit", url.Values{
+		"id":          {"601"},
+		"type":        {"secret"},
+		"password":    {"lp-existing-sec"},
+		"local_proxy": {"true"},
+		"target":      {"127.0.0.1:80"},
+	}, uCookies, uCSRF); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin local_proxy=true on /index/edit, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/index/addhost", url.Values{
+		"host":        {"lp1.example.com"},
+		"scheme":      {"all"},
+		"local_proxy": {"1"},
+		"target":      {"127.0.0.1:80"},
+	}, uCookies, uCSRF); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin local_proxy=1 on /index/addhost, got %d", rr.Code)
+	}
+	_ = db.NewHost(&file.Host{Id: 602, Host: "lp2.example.com", Scheme: "all", Client: u, Target: &file.Target{TargetStr: "127.0.0.1:80"}})
+	if rr := doReq(http.MethodPost, "/index/edithost", url.Values{
+		"id":          {"602"},
+		"host":        {"lp2.example.com"},
+		"scheme":      {"all"},
+		"local_proxy": {"1"},
+		"target":      {"127.0.0.1:80"},
+	}, uCookies, uCSRF); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin local_proxy=1 on /index/edithost, got %d", rr.Code)
+	}
+
+	// Combined tunnel+host quota (MaxTunnelNum=2, currently 1 tunnel + 1 host = 2) blocks 2nd host
+	rrHostLimit := doReq(http.MethodPost, "/index/addhost", url.Values{
+		"host":   {"lp3.example.com"},
+		"scheme": {"all"},
+		"target": {"127.0.0.1:80"},
+	}, uCookies, uCSRF)
+	if !strings.Contains(rrHostLimit.Body.String(), "exceeds the limit") {
+		t.Fatalf("expected MaxTunnelNum to constrain hosts too, got: %s", rrHostLimit.Body.String())
+	}
+
+	// 2. HMAC query-string binding & mandatory X-NPS-Body-SHA256 for non-empty bodies
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	qSigNoQuery := crypt.HmacSha256("hmac_query_body_secret", ts+"\nq-nonce-1\nGET\n/client/list")
+	if rr := doReq(http.MethodGet, "/client/list?search=lp", nil, nil, map[string]string{
+		"X-NPS-Signature": qSigNoQuery,
+		"X-NPS-Timestamp": ts,
+		"X-NPS-Nonce":     "q-nonce-1",
+	}); rr.Code != http.StatusFound {
+		t.Fatalf("expected HMAC signature omitting query string to fail (302 login redirect), got %d", rr.Code)
+	}
+	qSigWithQuery := crypt.HmacSha256("hmac_query_body_secret", ts+"\nq-nonce-2\nGET\n/client/list?search=lp")
+	if rr := doReq(http.MethodGet, "/client/list?search=lp", nil, nil, map[string]string{
+		"X-NPS-Signature": qSigWithQuery,
+		"X-NPS-Timestamp": ts,
+		"X-NPS-Nonce":     "q-nonce-2",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("expected HMAC signature binding query string to succeed, got %d", rr.Code)
+	}
+	bodySigNoHash := crypt.HmacSha256("hmac_query_body_secret", ts+"\nb-nonce-1\nPOST\n/client/list")
+	if rr := doReq(http.MethodPost, "/client/list", url.Values{"offset": {"0"}, "limit": {"5"}}, nil, map[string]string{
+		"X-NPS-Signature": bodySigNoHash,
+		"X-NPS-Timestamp": ts,
+		"X-NPS-Nonce":     "b-nonce-1",
+	}); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected POST with non-empty body and missing X-NPS-Body-SHA256 to return 401, got %d", rr.Code)
+	}
+
+	// 3. /auth/getauthkey with crypt_type=aes-gcm
+	rrGCM := doReq(http.MethodPost, "/auth/getauthkey", url.Values{"crypt_type": {"aes-gcm"}}, nil, nil)
+	var gcmResp map[string]interface{}
+	if err := json.Unmarshal(rrGCM.Body.Bytes(), &gcmResp); err != nil || gcmResp["status"] != float64(1) || gcmResp["crypt_type"] != "aes-gcm" {
+		t.Fatalf("expected status=1 aes-gcm response, got %s (%v)", rrGCM.Body.String(), err)
+	}
+	gcmBytes, err := hex.DecodeString(gcmResp["crypt_auth_key"].(string))
+	if err != nil {
+		t.Fatalf("decode gcm hex: %v", err)
+	}
+	plainKey, err := crypt.AesGcmDecrypt(gcmBytes, []byte("customgcmkey123456789012"))
+	if err != nil || string(plainKey) != "hmac_query_body_secret" {
+		t.Fatalf("AesGcmDecrypt mismatch: %q (%v)", plainKey, err)
+	}
+
+	// 4. Registration enforces min password length (>= 6) and assigns default quotas
+	shortReg := doReqWithTLS(http.MethodPost, "/login/register", url.Values{
+		"username": {"shortpwuser"},
+		"password": {"12345"},
+	}, nil, nil, true, "198.51.100.71:1234")
+	if !strings.Contains(shortReg.Body.String(), "at least 6") {
+		t.Fatalf("expected short password rejection on register, got %s", shortReg.Body.String())
+	}
+	okReg := doReqWithTLS(http.MethodPost, "/login/register", url.Values{
+		"username": {"quotauser1"},
+		"password": {"strongpass1"},
+	}, nil, nil, true, "198.51.100.72:1234")
+	if !strings.Contains(okReg.Body.String(), `"status":1`) && !strings.Contains(okReg.Body.String(), `"status": 1`) {
+		t.Fatalf("expected registration success, got %s", okReg.Body.String())
+	}
+	var regCli *file.Client
+	db.JsonDb.Clients.Range(func(_, v interface{}) bool {
+		cl := v.(*file.Client)
+		if cl.WebUserName == "quotauser1" {
+			regCli = cl
+			return false
+		}
+		return true
+	})
+	if regCli == nil {
+		t.Fatal("registered client not found in DB")
+	}
+	defer func() { _ = db.DelClient(regCli.Id) }()
+	if regCli.MaxTunnelNum != 10 || regCli.MaxConn != 100 || regCli.RateLimit != 1024 || regCli.Flow.FlowLimit != 1024 {
+		t.Fatalf("expected default self-registration quotas (10/100/1024/1024), got tun=%d conn=%d rate=%d flow=%d",
+			regCli.MaxTunnelNum, regCli.MaxConn, regCli.RateLimit, regCli.Flow.FlowLimit)
+	}
+
+	// 5. ClientController.Add enforces >= 6 char web_password
+	adminCookies := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"adminpass"}}, nil, nil).Result().Cookies()
+	adminPage := doReq(http.MethodGet, "/client/list", nil, adminCookies, nil)
+	am := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(adminPage.Body.String())
+	adminCSRF := map[string]string{"X-CSRF-Token": am[1]}
+	shortCliAdd := doReq(http.MethodPost, "/client/add", url.Values{
+		"web_username": {"shortcli"},
+		"web_password": {"abc"},
+	}, adminCookies, adminCSRF)
+	if !strings.Contains(shortCliAdd.Body.String(), "at least 6") {
+		t.Fatalf("expected /client/add to reject <6 char web_password, got %s", shortCliAdd.Body.String())
 	}
 }

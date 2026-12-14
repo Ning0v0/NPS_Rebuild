@@ -9,8 +9,10 @@ const (
 	WORK_CONFIG         = "conf"
 	WORK_REGISTER       = "rgst"
 	WORK_SECRET         = "sert"
+	WORK_SECRET_CRYPT   = "srtx"
 	WORK_FILE           = "file"
 	WORK_P2P            = "p2pm"
+	WORK_P2P_CRYPT      = "p2px"
 	WORK_P2P_VISITOR    = "p2pv"
 	WORK_P2P_PROVIDER   = "p2pp"
 	WORK_P2P_CONNECT    = "p2pc"
@@ -21,6 +23,8 @@ const (
 	RES_MSG             = "msg0"
 	RES_CLOSE           = "clse"
 	NEW_UDP_CONN        = "udpc" //p2p udp conn
+	NEW_UDP_CONN_V2     = "udp2" //authenticated p2p udp conn with session metadata
+	BRIDGE_CHALLENGE    = "chlg" //bridge challenge-response auth prefix
 	NEW_TASK            = "task"
 	NEW_CONF            = "conf"
 	NEW_HOST            = "host"

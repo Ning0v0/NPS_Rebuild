@@ -12,5 +12,6 @@ FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /out/npc /npc
 VOLUME /conf
+# Runs as unprivileged user 65532:65532 by default; ensure any mounted /conf directory is readable (and writable if using public_vkey) by UID 65532.
 USER 65532:65532
 ENTRYPOINT ["/npc"]

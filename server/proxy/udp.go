@@ -35,6 +35,7 @@ type udpSession struct {
 
 type UdpModeServer struct {
 	BaseServer
+	ReadyState
 	addrMap      sync.Map
 	sessionCount atomic.Int32
 	mu           sync.Mutex
@@ -63,14 +64,31 @@ func (s *UdpModeServer) ensureStopCh() <-chan struct{} {
 }
 
 // Start listens for incoming UDP datagrams and tunnels each source address through NPS.
-func (s *UdpModeServer) Start() error {
-	if s.Task == nil || s.Task.Client == nil || s.Task.Target == nil {
+func (s *UdpModeServer) Start() (retErr error) {
+	defer func() {
+		s.SignalReady(retErr)
+	}()
+	if s.Task == nil {
 		return errors.New("udp task target or client not configured")
 	}
-	if s.Task.ServerIp == "" {
-		s.Task.ServerIp = "0.0.0.0"
+	s.Task.RLock()
+	taskClient := s.Task.Client
+	taskTarget := s.Task.Target
+	taskFlow := s.Task.Flow
+	listenIP := s.Task.ServerIp
+	port := s.Task.Port
+	s.Task.RUnlock()
+	if taskClient == nil || taskTarget == nil {
+		return errors.New("udp task target or client not configured")
 	}
-	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(s.Task.ServerIp), Port: s.Task.Port})
+	if listenIP == "" {
+		listenIP = "0.0.0.0"
+	}
+	ip := net.ParseIP(listenIP)
+	if ip == nil {
+		return errors.New("invalid udp server ip: " + listenIP)
+	}
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: port})
 	if err != nil {
 		return err
 	}
@@ -82,6 +100,7 @@ func (s *UdpModeServer) Start() error {
 	}
 	s.listener = l
 	s.mu.Unlock()
+	s.SignalReady(nil)
 
 	stopCh := s.ensureStopCh()
 	pktCh := make(chan udpPacket, udpPacketQueue)
@@ -104,8 +123,8 @@ func (s *UdpModeServer) Start() error {
 							ex.writeMu.Lock()
 							_, _ = ex.target.Write(pkt.data)
 							ex.writeMu.Unlock()
-							if s.Task != nil && s.Task.Flow != nil {
-								s.Task.Flow.Add(int64(len(pkt.data)), 0)
+							if taskFlow != nil {
+								taskFlow.Add(int64(len(pkt.data)), 0)
 							}
 						}
 						continue
@@ -131,7 +150,7 @@ func (s *UdpModeServer) Start() error {
 		}
 		pkt := append([]byte(nil), buf[:n]...)
 		common.BufPoolUdp.Put(buf)
-		logs.Trace("New udp connection,client %d,remote address %s", s.Task.Client.Id, addr)
+		logs.Trace("New udp connection,client %d,remote address %s", taskClient.Id, addr)
 		select {
 		case pktCh <- udpPacket{addr: addr, data: pkt}:
 		default:
@@ -151,14 +170,31 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 			ex.writeMu.Lock()
 			_, _ = ex.target.Write(data)
 			ex.writeMu.Unlock()
-			if s.Task != nil && s.Task.Flow != nil {
-				s.Task.Flow.Add(int64(len(data)), 0)
+			if s.Task != nil {
+				s.Task.RLock()
+				tf := s.Task.Flow
+				s.Task.RUnlock()
+				if tf != nil {
+					tf.Add(int64(len(data)), 0)
+				}
 			}
 		}
 		return
 	}
 
-	if s.Task == nil || s.Task.Client == nil || s.Task.Target == nil {
+	if s.Task == nil {
+		sess.err = errors.New("udp task target or client not configured")
+		close(sess.ready)
+		s.addrMap.Delete(addrKey)
+		return
+	}
+	s.Task.RLock()
+	taskClient := s.Task.Client
+	taskTarget := s.Task.Target
+	taskFlow := s.Task.Flow
+	taskID := s.Task.Id
+	s.Task.RUnlock()
+	if taskClient == nil || taskTarget == nil {
 		sess.err = errors.New("udp task target or client not configured")
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
@@ -174,36 +210,24 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 	}
 	defer s.sessionCount.Add(-1)
 
-	if err := s.CheckFlowAndConnNum(s.Task.Client); err != nil {
+	if err := s.CheckFlowAndConnNum(taskClient); err != nil {
 		sess.err = err
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
-		logs.Warn("client id %d, task id %d,error %s, when udp connection", s.Task.Client.Id, s.Task.Id, err.Error())
+		logs.Warn("client id %d, task id %d,error %s, when udp connection", taskClient.Id, taskID, err.Error())
 		return
 	}
-	defer s.Task.Client.AddConn()
+	defer taskClient.AddConn()
 
-	targetAddr, err := s.Task.Target.GetRandomTarget()
+	targetAddr, err := taskTarget.GetRandomTarget()
 	if err != nil {
 		sess.err = err
 		close(sess.ready)
 		s.addrMap.Delete(addrKey)
-		logs.Warn("client id %d, task id %d, get target error %s", s.Task.Client.Id, s.Task.Id, err.Error())
+		logs.Warn("client id %d, task id %d, get target error %s", taskClient.Id, taskID, err.Error())
 		return
 	}
 	var isCrypt, isCompress bool
-	s.Task.RLock()
-	taskClient := s.Task.Client
-	taskTarget := s.Task.Target
-	taskFlow := s.Task.Flow
-	taskID := s.Task.Id
-	s.Task.RUnlock()
-	if taskClient == nil || taskTarget == nil {
-		sess.err = errors.New("udp task target or client not configured")
-		close(sess.ready)
-		s.addrMap.Delete(addrKey)
-		return
-	}
 	taskClient.RLock()
 	if taskClient.Cnf != nil {
 		isCrypt = taskClient.Cnf.Crypt
@@ -234,7 +258,7 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 		return
 	default:
 	}
-	target := conn.GetConn(clientConn, isCrypt, isCompress, clientRate, true)
+	target := conn.GetConn(clientConn, link.Crypt, link.Compress, clientRate, true)
 	sess.target = target
 	close(sess.ready)
 
@@ -281,6 +305,7 @@ func (s *UdpModeServer) process(addr *net.UDPAddr, data []byte) {
 }
 
 func (s *UdpModeServer) Close() error {
+	s.SignalReady(net.ErrClosed)
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
 		if s.stopCh == nil {

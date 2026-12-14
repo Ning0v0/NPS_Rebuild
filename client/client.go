@@ -3,9 +3,11 @@ package client
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -121,42 +123,123 @@ func (s *TRPClient) handleMain() {
 			break
 		}
 		switch flags {
-		case common.NEW_UDP_CONN:
+		case common.NEW_UDP_CONN, common.NEW_UDP_CONN_V2:
 			//read server udp addr and password
-			if lAddr, err := sig.GetShortLenContent(); err != nil {
+			lAddr, err := sig.GetShortLenContent()
+			if err != nil {
 				logs.Warn(err)
 				return
-			} else if pwd, err := sig.GetShortLenContent(); err == nil {
-				var localAddr string
-				key := crypt.Md5(string(pwd) + strconv.Itoa(int(time.Now().Unix()/100)))
-				s.mu.Lock()
-				v, ok := s.p2pAddr[key]
-				s.mu.Unlock()
-				if !ok {
-					la, err := selectLocalUDPAddr(s.svrAddr)
-					if err != nil {
-						logs.Error(err)
-						return
-					}
-					localAddr = la
-				} else {
-					localAddr = v
-				}
-				go s.newUdpConn(localAddr, string(lAddr), string(pwd))
 			}
+			pwd, err := sig.GetShortLenContent()
+			if err != nil {
+				logs.Warn(err)
+				return
+			}
+			var meta conn.P2PSessionMeta
+			if flags == common.NEW_UDP_CONN_V2 {
+				metaBytes, err := sig.GetShortLenContent()
+				if err != nil {
+					logs.Warn(err)
+					return
+				}
+				if err := json.Unmarshal(metaBytes, &meta); err != nil {
+					logs.Warn("invalid p2p session metadata: %v", err)
+					continue
+				}
+			} else {
+				meta = s.buildLocalP2PPolicy(string(pwd))
+			}
+			var localAddr string
+			key := crypt.Md5(string(pwd) + strconv.Itoa(int(time.Now().Unix()/100)))
+			s.mu.Lock()
+			v, ok := s.p2pAddr[key]
+			s.mu.Unlock()
+			if !ok {
+				la, err := selectLocalUDPAddr(s.svrAddr)
+				if err != nil {
+					logs.Error(err)
+					return
+				}
+				localAddr = la
+			} else {
+				localAddr = v
+			}
+			go s.newUdpConn(localAddr, string(lAddr), string(pwd), meta)
 		}
 	}
 }
 
-func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
+func (s *TRPClient) buildLocalP2PPolicy(md5Pwd string) conn.P2PSessionMeta {
+	meta := conn.P2PSessionMeta{}
+	if s.cnf != nil {
+		if s.cnf.CommonConfig != nil && s.cnf.CommonConfig.Client != nil && s.cnf.CommonConfig.Client.Cnf != nil {
+			meta.Crypt = s.cnf.CommonConfig.Client.Cnf.Crypt
+		}
+		for _, t := range s.cnf.Tasks {
+			if t == nil || t.Mode != "p2p" || crypt.Md5(t.Password) != md5Pwd {
+				continue
+			}
+			if t.Target != nil {
+				for _, line := range strings.Split(strings.ReplaceAll(t.Target.TargetStr, "\r\n", "\n"), "\n") {
+					line = strings.TrimSpace(line)
+					if line == "" {
+						continue
+					}
+					if line == "*" {
+						meta.AllowAnyTarget = true
+						continue
+					}
+					meta.Targets = append(meta.Targets, common.FormatAddress(line))
+				}
+			}
+		}
+	}
+	return meta
+}
+
+func isP2PLinkAllowed(lk *conn.Link, policy *conn.P2PSessionMeta) bool {
+	if policy == nil {
+		return true
+	}
+	if lk == nil {
+		return false
+	}
+	if lk.ConnType == "udp5" {
+		return policy.AllowUDP5
+	}
+	if lk.ConnType != common.CONN_TCP && lk.ConnType != common.CONN_UDP {
+		return false
+	}
+	if policy.AllowAnyTarget {
+		return true
+	}
+	reqTarget := common.FormatAddress(lk.Host)
+	for _, allowed := range policy.Targets {
+		if strings.EqualFold(common.FormatAddress(allowed), reqTarget) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string, meta conn.P2PSessionMeta) {
 	var localConn net.PacketConn
 	var err error
 	var remoteAddress string
-	if remoteAddress, localConn, err = handleP2PUdp(localAddr, rAddr, md5Password, common.WORK_P2P_PROVIDER); err != nil {
+	if remoteAddress, localConn, err = handleP2PUdpWithNonce(localAddr, rAddr, md5Password, common.WORK_P2P_PROVIDER, meta.Nonce); err != nil {
 		logs.Error(err)
 		return
 	}
-	l, err := kcp.ServeConn(nil, 150, 3, localConn)
+	var block kcp.BlockCrypt
+	if meta.Crypt {
+		block, err = kcp.NewAESBlockCrypt(deriveP2PKCPKey(md5Password, meta.Nonce))
+		if err != nil {
+			logs.Error("create p2p kcp cipher error: %v", err)
+			_ = localConn.Close()
+			return
+		}
+	}
+	l, err := kcp.ServeConn(block, 150, 3, localConn)
 	if err != nil {
 		logs.Error(err)
 		_ = localConn.Close()
@@ -186,8 +269,9 @@ func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
 			logs.Trace("successful connection with client ,address %s", udpTunnel.RemoteAddr().String())
 			mux := nps_mux.NewMux(udpTunnel, s.bridgeConnType, s.disconnectTime)
 			defer mux.Close()
+			policyCopy := meta
 			conn.Accept(mux, func(c net.Conn) {
-				go s.handleChan(c)
+				go s.handleChanWithPolicy(c, &policyCopy)
 			})
 			break
 		}
@@ -223,6 +307,10 @@ func (s *TRPClient) newChan() {
 }
 
 func (s *TRPClient) handleChan(src net.Conn) {
+	s.handleChanWithPolicy(src, nil)
+}
+
+func (s *TRPClient) handleChanWithPolicy(src net.Conn, p2pPolicy *conn.P2PSessionMeta) {
 	lk, err := conn.NewConn(src).GetLinkInfo()
 	if err != nil || lk == nil {
 		_ = src.Close()
@@ -231,6 +319,11 @@ func (s *TRPClient) handleChan(src net.Conn) {
 	}
 	// host for target processing
 	lk.Host = common.FormatAddress(lk.Host)
+	if p2pPolicy != nil && !isP2PLinkAllowed(lk, p2pPolicy) {
+		logs.Warn("rejected unauthorized p2p target request: type=%s host=%s remote=%s", lk.ConnType, lk.Host, lk.RemoteAddr)
+		_ = src.Close()
+		return
+	}
 	if lk.ConnType == "udp5" {
 		logs.Trace("new %s connection with the goal of %s, remote address:%s", lk.ConnType, lk.Host, lk.RemoteAddr)
 		s.handleUdp(src)

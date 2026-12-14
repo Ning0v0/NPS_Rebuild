@@ -213,6 +213,20 @@ func (s *Client) GetTunnelNum() (num int) {
 	return
 }
 
+func (s *Client) GetHostNum() (num int) {
+	GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
+		v := value.(*Host)
+		v.RLock()
+		vc := v.Client
+		v.RUnlock()
+		if vc != nil && vc.Id == s.Id {
+			num++
+		}
+		return true
+	})
+	return
+}
+
 func (s *Client) HasHost(h *Host) bool {
 	var has bool
 	targetLoc := NormalizeLocation(h.Location)

@@ -537,6 +537,11 @@ func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
 	udpEchoAddr, stopUDPEcho := startUDPEchoServer(t)
 	defer stopUDPEcho()
 
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	_ = os.MkdirAll(confDir, 0755)
+	db := file.InitDbForTest(tmp)
+
 	p2pBasePort, stopP2P := start3P2PServers(t)
 	defer stopP2P()
 
@@ -546,9 +551,6 @@ func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
 	p2pFallbackPort := allocFreePort(t)
 	p2pDirectPort := allocFreePort(t)
 
-	tmp := t.TempDir()
-	confDir := filepath.Join(tmp, "conf")
-	_ = os.MkdirAll(confDir, 0755)
 	confPath := filepath.Join(confDir, "nps.conf")
 	confBody := fmt.Sprintf("appname = nps\nrunmode = pro\nbridge_type = tcp\nbridge_ip = 127.0.0.1\nbridge_port = %d\np2p_ip = 127.0.0.1\np2p_port = %d\nweb_port = 0\n", bridgePort, p2pBasePort)
 	if err := os.WriteFile(confPath, []byte(confBody), 0600); err != nil {
@@ -558,7 +560,6 @@ func TestEndToEndUDPAndSecretAndP2PModes(t *testing.T) {
 		t.Fatalf("LoadAppConfig: %v", err)
 	}
 
-	db := file.InitDbForTest(tmp)
 	connection.InitConnectionService()
 
 	const vkey = "e2e-multi-mode-vk"
@@ -1029,4 +1030,166 @@ func TestEndToEndHTTPSProxySNIPassthroughAndTLSTermination(t *testing.T) {
 
 	t.Run("SNIPassthrough", func(t *testing.T) { runCase(t, true) })
 	t.Run("TLSTermination", func(t *testing.T) { runCase(t, false) })
+}
+
+func TestEndToEndBridgeTLSAndCryptSecretAndP2P(t *testing.T) {
+	crypt.InitTls()
+	fp := crypt.GetServerCertFingerprint()
+	if err := crypt.InitClientTlsFingerprint(fp); err != nil {
+		t.Fatalf("InitClientTlsFingerprint: %v", err)
+	}
+	defer func() { _ = crypt.InitClientTls("", "") }()
+
+	tcpEchoAddr, stopTCPEcho := startTCPEchoServer(t)
+	defer stopTCPEcho()
+
+	tmp := t.TempDir()
+	confDir := filepath.Join(tmp, "conf")
+	_ = os.MkdirAll(confDir, 0755)
+	db := file.InitDbForTest(tmp)
+
+	p2pBasePort, stopP2P := start3P2PServers(t)
+	defer stopP2P()
+
+	bridgePort := allocFreePort(t)
+	secretLocalPort := allocFreePort(t)
+	p2pDirectPort := allocFreePort(t)
+
+	confPath := filepath.Join(confDir, "nps.conf")
+	confBody := fmt.Sprintf("appname = nps\nrunmode = pro\nbridge_type = tcp\nbridge_ip = 127.0.0.1\nbridge_port = %d\nbridge_tls = true\nallow_legacy_vkey_auth = false\np2p_ip = 127.0.0.1\np2p_port = %d\nweb_port = 0\n", bridgePort, p2pBasePort)
+	if err := os.WriteFile(confPath, []byte(confBody), 0600); err != nil {
+		t.Fatalf("write conf: %v", err)
+	}
+	if err := beego.LoadAppConfig("ini", confPath); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+
+	connection.InitConnectionService()
+
+	const vkey = "e2e-btls-crypt-vkey"
+	cliRecord := &file.Client{
+		Id:        151,
+		VerifyKey: vkey,
+		Status:    true,
+		Cnf:       &file.Config{Crypt: true, Compress: false},
+		Flow:      &file.Flow{},
+	}
+	if err := db.NewClient(cliRecord); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cliRecord.Rate.Stop()
+
+	client.SetBridgeTLS(true)
+	defer client.SetBridgeTLS(false)
+
+	stopBridge := startTestBridge(t, bridgePort, "tcp")
+	defer stopBridge()
+
+	bridgeAddr := fmt.Sprintf("127.0.0.1:%d", bridgePort)
+	npcClient := client.NewRPClient(bridgeAddr, vkey, "tcp", "", nil, 30)
+	npcDone := make(chan struct{})
+	go func() {
+		npcClient.Start()
+		close(npcDone)
+	}()
+	defer func() {
+		npcClient.Close()
+		client.CloseLocalServer()
+		select {
+		case <-npcDone:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+	waitBridgeClientReady(t, cliRecord.Id, 5*time.Second)
+
+	// 1. Secret mode with crypt=true over BridgeTLS
+	secTask := &file.Tunnel{
+		Id:       501,
+		Mode:     "secret",
+		Password: "e2e-crypt-secret-pw",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: tcpEchoAddr},
+		Flow:     &file.Flow{},
+	}
+	_ = db.NewTask(secTask)
+	_ = server.AddTask(secTask)
+	go func() {
+		_ = client.StartLocalServer(&config.LocalServer{
+			Type:     "secret",
+			Ip:       "127.0.0.1",
+			Port:     secretLocalPort,
+			Password: "e2e-crypt-secret-pw",
+		}, &config.CommonConfig{
+			Server:         bridgeAddr,
+			VKey:           vkey,
+			Tp:             "tcp",
+			DisconnectTime: 30,
+			Client:         &file.Client{Cnf: &file.Config{Crypt: true}},
+		})
+	}()
+	time.Sleep(150 * time.Millisecond)
+
+	sc, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", secretLocalPort), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial crypt secret: %v", err)
+	}
+	_, _ = sc.Write([]byte("encrypted-secret-e2e"))
+	_ = sc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	sGot := make([]byte, len("encrypted-secret-e2e"))
+	if _, err := io.ReadFull(sc, sGot); err != nil || string(sGot) != "encrypted-secret-e2e" {
+		_ = sc.Close()
+		t.Fatalf("crypt secret echo failed: %q (%v)", string(sGot), err)
+	}
+	_ = sc.Close()
+
+	// 2. Direct P2P with KCP AES encryption + authenticated UDP hole-punching
+	p2pTask := &file.Tunnel{
+		Id:       502,
+		Mode:     "p2p",
+		Password: "e2e-crypt-p2p-pw",
+		Status:   true,
+		Client:   cliRecord,
+		Target:   &file.Target{TargetStr: tcpEchoAddr},
+		Flow:     &file.Flow{},
+	}
+	_ = db.NewTask(p2pTask)
+	_ = server.AddTask(p2pTask)
+	go func() {
+		_ = client.StartLocalServer(&config.LocalServer{
+			Type:     "p2p",
+			Ip:       "127.0.0.1",
+			Port:     p2pDirectPort,
+			Password: "e2e-crypt-p2p-pw",
+			Target:   tcpEchoAddr,
+		}, &config.CommonConfig{
+			Server:         bridgeAddr,
+			VKey:           vkey,
+			Tp:             "tcp",
+			DisconnectTime: 30,
+			Client:         &file.Client{Cnf: &file.Config{Crypt: true}},
+		})
+	}()
+	p2pDL := time.Now().Add(10 * time.Second)
+	for time.Now().Before(p2pDL) {
+		if client.IsP2PConnected(p2pDirectPort) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !client.IsP2PConnected(p2pDirectPort) {
+		t.Fatal("encrypted P2P KCP mux did not connect in time")
+	}
+	dc, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p2pDirectPort), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial crypt p2p: %v", err)
+	}
+	_, _ = dc.Write([]byte("encrypted-p2p-kcp-e2e"))
+	_ = dc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	dGot := make([]byte, len("encrypted-p2p-kcp-e2e"))
+	if _, err := io.ReadFull(dc, dGot); err != nil || string(dGot) != "encrypted-p2p-kcp-e2e" {
+		_ = dc.Close()
+		t.Fatalf("crypt p2p echo failed: %q (%v)", string(dGot), err)
+	}
+	_ = dc.Close()
 }

@@ -7,14 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Ning0v0/NPS_Rebuild/client"
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
 	"github.com/Ning0v0/NPS_Rebuild/lib/conn"
 	"github.com/Ning0v0/NPS_Rebuild/lib/crypt"
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
+	"github.com/Ning0v0/NPS_Rebuild/lib/version"
 	beego "github.com/beego/beego/v2/server/web"
 )
 
@@ -655,5 +658,174 @@ func TestWorkSecretAllowsP2PFallbackRelayWithoutSelfBan(t *testing.T) {
 	<-done
 	if b.isBridgeIPBlocked("pipe:0") {
 		t.Fatal("p2p fallback through WORK_SECRET must not trigger secretLimiter ban")
+	}
+}
+
+func TestBridgeChallengeAuthTLSLocalProxySSRFUDPAndLifecycle(t *testing.T) {
+	b := setupBridgeTest(t, `
+appname = nps
+runmode = dev
+allow_legacy_vkey_auth = false
+allow_multi_ip = true
+`)
+	cli := &file.Client{Id: 31, VerifyKey: "vkey-challenge-31", Status: true, ConfigConnAllow: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	if err := file.GetDb().NewClient(cli); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = file.GetDb().DelClient(cli.Id) }()
+
+	// 1. Legacy static md5(vkey) handshake must be rejected when allow_legacy_vkey_auth=false
+	sLeg, cLeg := net.Pipe()
+	doneLeg := make(chan struct{})
+	go func() {
+		b.cliProcess(conn.NewConn(sLeg))
+		close(doneLeg)
+	}()
+	ccLeg := conn.NewConn(cLeg)
+	_, _ = ccLeg.Write([]byte(common.CONN_TEST))
+	_ = ccLeg.WriteLenContent([]byte(version.GetVersion()))
+	_ = ccLeg.WriteLenContent([]byte(version.VERSION))
+	_, _ = ccLeg.GetShortContent(32)
+	go func() {
+		_, _ = ccLeg.Write([]byte(common.Getverifyval(cli.VerifyKey)))
+	}()
+	if flag, err := ccLeg.ReadFlag(); err != nil || flag != common.VERIFY_EER {
+		t.Fatalf("expected legacy vkey auth to be rejected with VERIFY_EER, got %q (%v)", flag, err)
+	}
+	_ = cLeg.Close()
+	<-doneLeg
+	b.clearBridgeAuthFail("pipe:0")
+
+	// 2. Challenge-response auth over Bridge TLS succeeds
+	crypt.InitTls()
+	fp := crypt.GetServerCertFingerprint()
+	if err := crypt.InitClientTlsFingerprint(fp); err != nil {
+		t.Fatalf("InitClientTlsFingerprint: %v", err)
+	}
+	defer func() { _ = crypt.InitClientTls("", "") }()
+
+	b.SetBridgeTLS(true)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go b.cliProcess(conn.NewConn(crypt.NewTlsServerConn(raw)))
+		}
+	}()
+	client.SetBridgeTLS(true)
+	defer client.SetBridgeTLS(false)
+	nc, err := client.NewConn("tcp", cli.VerifyKey, ln.Addr().String(), common.WORK_CONFIG, "")
+	if err != nil {
+		t.Fatalf("NewConn over BridgeTLS + challenge-response failed: %v", err)
+	}
+	_ = nc.Close()
+	_ = ln.Close()
+	_ = b.Close()
+
+	// 3. LocalProxy SSRF protection, ip_limit enforcement, and UDP LocalProxy
+	_ = setupBridgeTest(t, `
+appname = nps
+runmode = dev
+ip_limit = true
+`)
+	var rlIP sync.Map
+	bIP := NewTunnel(0, "tcp", true, &rlIP, 60)
+	defer bIP.Close()
+	// Unregistered IP must be blocked even when LocalProxy=true
+	if _, err := bIP.SendLinkInfo(31, conn.NewLink(common.CONN_TCP, "93.184.216.34:80", false, false, "198.51.100.2:1234", true), nil); err == nil || !strings.Contains(err.Error(), "validation list") {
+		t.Fatalf("expected ip_limit check to block unregistered LocalProxy caller, got %v", err)
+	}
+	bIP.Register.Store("198.51.100.2", time.Now().Add(time.Hour))
+	// SSRF targets blocked by default
+	for _, ssrfAddr := range []string{"127.0.0.1:8080", "[::1]:8080", "169.254.169.254:80"} {
+		if _, err := bIP.SendLinkInfo(31, conn.NewLink(common.CONN_TCP, ssrfAddr, false, false, "198.51.100.2:1234", true), nil); err == nil {
+			t.Fatalf("expected LocalProxy SSRF target %s to be blocked", ssrfAddr)
+		}
+	}
+
+	// With local_proxy_allow_cidrs=127.0.0.1/32, UDP LocalProxy dials UDP (not TCP!)
+	udpEcho, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp echo: %v", err)
+	}
+	defer udpEcho.Close()
+	go func() {
+		buf := make([]byte, 128)
+		n, addr, err := udpEcho.ReadFromUDP(buf)
+		if err == nil {
+			_, _ = udpEcho.WriteToUDP(buf[:n], addr)
+		}
+	}()
+	_ = beego.AppConfig.Set("local_proxy_allow_cidrs", "127.0.0.1/32")
+	lkUDP := conn.NewLink(common.CONN_UDP, udpEcho.LocalAddr().String(), true, true, "198.51.100.2:1234", true)
+	udpTarget, err := bIP.SendLinkInfo(31, lkUDP, nil)
+	if err != nil {
+		t.Fatalf("expected allowlisted UDP LocalProxy dial to succeed, got %v", err)
+	}
+	if lkUDP.Crypt || lkUDP.Compress {
+		t.Fatal("expected LocalProxy link Crypt and Compress to be cleared")
+	}
+	_, _ = udpTarget.Write([]byte("local-udp-ping"))
+	_ = udpTarget.SetReadDeadline(time.Now().Add(2 * time.Second))
+	uResp := make([]byte, 32)
+	un, err := udpTarget.Read(uResp)
+	_ = udpTarget.Close()
+	if err != nil || string(uResp[:un]) != "local-udp-ping" {
+		t.Fatalf("expected UDP LocalProxy echo, got %q (%v)", string(uResp[:un]), err)
+	}
+
+	// 4. WORK_CONFIG rejects invalid ServerIp when allow_multi_ip=true
+	bCfg := setupBridgeTest(t, "appname = nps\nrunmode = dev\nallow_multi_ip = true\n")
+	cCfg := &file.Client{Id: 32, VerifyKey: "vkey-cfg-ip-32", Status: true, ConfigConnAllow: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	_ = file.GetDb().NewClient(cCfg)
+	defer func() { _ = file.GetDb().DelClient(cCfg.Id) }()
+
+	sBadIP, cBadIP := net.Pipe()
+	doneBadIP := make(chan struct{})
+	go func() {
+		bCfg.getConfig(conn.NewConn(sBadIP), false, cCfg)
+		close(doneBadIP)
+	}()
+	ccBadIP := conn.NewConn(cBadIP)
+	_, _ = ccBadIP.SendInfo(&file.Tunnel{Mode: "tcp", Ports: "24001", ServerIp: "invalid-ip!", Target: &file.Target{TargetStr: "127.0.0.1:80"}}, common.NEW_TASK)
+	if ccBadIP.GetAddStatus() {
+		t.Fatal("expected NEW_TASK with invalid ServerIp to fail")
+	}
+	_ = cBadIP.Close()
+	<-doneBadIP
+
+	// 5. Bridge.Close() tracks and unblocks active WORK_CONFIG and WORK_REGISTER goroutines cleanly
+	sActCfg, cActCfg := net.Pipe()
+	defer cActCfg.Close()
+	sActReg, cActReg := net.Pipe()
+	defer cActReg.Close()
+	cfgReady := make(chan struct{})
+	go func() {
+		var isPubBool bool
+		_ = binary.Read(cActCfg, binary.LittleEndian, &isPubBool)
+		close(cfgReady)
+	}()
+	bCfg.typeDeal(common.WORK_CONFIG, conn.NewConn(sActCfg), cCfg.Id, "0.27.20")
+	<-cfgReady
+	bCfg.typeDeal(common.WORK_REGISTER, conn.NewConn(sActReg), cCfg.Id, "0.27.20")
+
+	closedDone := make(chan error, 1)
+	go func() {
+		closedDone <- bCfg.Close()
+	}()
+	select {
+	case err := <-closedDone:
+		if err != nil {
+			t.Fatalf("Bridge.Close returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Bridge.Close hung waiting for WORK_CONFIG / WORK_REGISTER goroutines")
 	}
 }

@@ -48,6 +48,7 @@ func (h *HealthController) isAuthedAdminOrAPI() (authed bool, rateLimited bool) 
 		h.Ctx.Input.RequestBody,
 		h.Ctx.Request.Method,
 		h.Ctx.Request.URL.Path,
+		h.Ctx.Request.URL.RawQuery,
 		cfgKey,
 		nowUnix,
 	) || isValidAPIAuth(md5Key, ts, cfgKey, nowUnix) {

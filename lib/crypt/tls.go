@@ -5,9 +5,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"log"
@@ -21,11 +23,12 @@ import (
 )
 
 var (
-	tlsMu           sync.RWMutex
-	cert            tls.Certificate
-	clientRootCAs   *x509.CertPool
-	clientSrvName   string
-	verifyServerTLS bool
+	tlsMu                 sync.RWMutex
+	cert                  tls.Certificate
+	clientRootCAs         *x509.CertPool
+	clientSrvName         string
+	verifyServerTLS       bool
+	clientCertFingerprint string
 )
 
 func InitTls() {
@@ -61,12 +64,58 @@ func InitTlsFromFiles(certPath, keyPath string) error {
 	return nil
 }
 
-// IsClientTlsVerifyEnabled reports whether strict CA verification is active for crypt=true tunnels.
+// IsClientTlsVerifyEnabled reports whether strict CA or certificate fingerprint verification is active for crypt=true tunnels.
 func IsClientTlsVerifyEnabled() bool {
 	tlsMu.RLock()
-	v := verifyServerTLS
+	v := verifyServerTLS || clientCertFingerprint != ""
 	tlsMu.RUnlock()
 	return v
+}
+
+// NormalizeCertFingerprint validates and normalizes a SHA-256 certificate fingerprint
+// (accepting optional "sha256:" prefix, colons, spaces, and mixed hex case).
+func NormalizeCertFingerprint(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) >= 7 && strings.EqualFold(s[:7], "sha256:") {
+		s = s[7:]
+	}
+	s = strings.NewReplacer(":", "", " ", "", "-", "").Replace(s)
+	s = strings.ToLower(s)
+	if len(s) != 64 {
+		return "", errors.New("tls_cert_fingerprint must be a 64-character SHA-256 hex digest")
+	}
+	if _, err := hex.DecodeString(s); err != nil {
+		return "", errors.New("tls_cert_fingerprint contains invalid hex characters")
+	}
+	return s, nil
+}
+
+// InitClientTlsFingerprint enables SHA-256 certificate pinning for crypt=true client connections.
+// Passing an empty string clears fingerprint pinning.
+func InitClientTlsFingerprint(fingerprint string) error {
+	norm, err := NormalizeCertFingerprint(fingerprint)
+	if err != nil {
+		return err
+	}
+	tlsMu.Lock()
+	clientCertFingerprint = norm
+	tlsMu.Unlock()
+	return nil
+}
+
+// GetServerCertFingerprint returns the lowercase SHA-256 hex digest of the active server TLS certificate.
+func GetServerCertFingerprint() string {
+	tlsMu.RLock()
+	srvCert := cert
+	tlsMu.RUnlock()
+	if len(srvCert.Certificate) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(srvCert.Certificate[0])
+	return hex.EncodeToString(sum[:])
 }
 
 // EffectiveTLSServerName returns explicitName if non-empty, or extracts the host from serverAddr.
@@ -85,13 +134,14 @@ func EffectiveTLSServerName(explicitName, serverAddr string) string {
 
 // InitClientTls enables strict server TLS certificate verification using caCertPath
 // (and optional serverName) so crypt=true tunnels defeat active MITM attacks.
-// Passing an empty caCertPath resets to default ephemeral-cert compatibility mode.
+// Passing an empty caCertPath resets CA and fingerprint verification to default compatibility mode.
 func InitClientTls(caCertPath, serverName string) error {
 	if caCertPath == "" {
 		tlsMu.Lock()
 		clientRootCAs = nil
 		clientSrvName = ""
 		verifyServerTLS = false
+		clientCertFingerprint = ""
 		tlsMu.Unlock()
 		return nil
 	}
@@ -127,15 +177,37 @@ func NewTlsClientConn(conn net.Conn) net.Conn {
 	verify := verifyServerTLS
 	roots := clientRootCAs
 	srvName := clientSrvName
+	fp := clientCertFingerprint
 	tlsMu.RUnlock()
 
 	conf := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 	}
-	if verify {
+	verifyFP := func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return errors.New("server presented no TLS certificate")
+		}
+		sum := sha256.Sum256(rawCerts[0])
+		actual := hex.EncodeToString(sum[:])
+		if !ConstantTimeEqual(actual, fp) {
+			return errors.New("server TLS certificate fingerprint mismatch")
+		}
+		return nil
+	}
+	if verify && fp != "" {
 		conf.RootCAs = roots
 		conf.ServerName = srvName
 		conf.InsecureSkipVerify = false
+		conf.VerifyPeerCertificate = verifyFP
+	} else if verify {
+		conf.RootCAs = roots
+		conf.ServerName = srvName
+		conf.InsecureSkipVerify = false
+	} else if fp != "" {
+		// Pinning mode: skip CA/hostname verification for self-signed server certs,
+		// and enforce exact SHA-256 leaf certificate fingerprint match.
+		conf.InsecureSkipVerify = true
+		conf.VerifyPeerCertificate = verifyFP
 	} else {
 		// Backward-compatible default when server uses ephemeral self-signed InitTls cert
 		conf.InsecureSkipVerify = true

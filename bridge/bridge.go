@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	nps_mux "github.com/Ning0v0/NPS_Rebuild/lib/mux"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/common"
@@ -82,6 +84,7 @@ type Bridge struct {
 	clientOpMu     sync.Mutex
 	closed         bool
 	wg             sync.WaitGroup
+	bridgeTLS      atomic.Bool
 	limiterOnce    sync.Once
 	vkeyLimiter    *common.IPRateLimiter
 	secretLimiter  *common.IPRateLimiter
@@ -133,7 +136,7 @@ func (s *Bridge) clearSecretAuthFail(remoteAddr string) {
 }
 
 func NewTunnel(tunnelPort int, tunnelType string, ipVerify bool, runList *sync.Map, disconnectTime int) *Bridge {
-	return &Bridge{
+	b := &Bridge{
 		TunnelPort:     tunnelPort,
 		tunnelType:     tunnelType,
 		OpenTask:       make(chan *file.Tunnel, 64),
@@ -145,6 +148,15 @@ func NewTunnel(tunnelPort int, tunnelType string, ipVerify bool, runList *sync.M
 		disconnectTime: disconnectTime,
 		stopCh:         make(chan struct{}),
 	}
+	if tlsOn, err := beego.AppConfig.Bool("bridge_tls"); err == nil && tlsOn {
+		b.bridgeTLS.Store(true)
+	}
+	return b
+}
+
+// SetBridgeTLS enables or disables TLS transport wrapping on the bridge listener.
+func (s *Bridge) SetBridgeTLS(enabled bool) {
+	s.bridgeTLS.Store(enabled)
 }
 
 func (s *Bridge) Close() error {
@@ -196,6 +208,9 @@ func (s *Bridge) StartTunnel() error {
 			s.listener = l
 			s.listenerMu.Unlock()
 		}, func(c net.Conn) {
+			if s.bridgeTLS.Load() {
+				c = crypt.NewTlsServerConn(c)
+			}
 			s.cliProcess(conn.NewConn(c))
 		})
 	} else {
@@ -208,6 +223,9 @@ func (s *Bridge) StartTunnel() error {
 		s.listener = listener
 		s.listenerMu.Unlock()
 		conn.Accept(listener, func(c net.Conn) {
+			if s.bridgeTLS.Load() {
+				c = crypt.NewTlsServerConn(c)
+			}
 			s.cliProcess(conn.NewConn(c))
 		})
 	}
@@ -306,14 +324,39 @@ func (s *Bridge) cliProcess(c *conn.Conn) {
 		return
 	}
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	var buf []byte
-	//get vKey from client
-	if buf, err = c.GetShortContent(32); err != nil {
+	prefix, err := c.GetShortContent(4)
+	if err != nil {
 		_ = c.Close()
 		return
 	}
-	//verify
-	id, err := file.GetDb().GetIdByVerifyKey(string(buf), c.Conn.RemoteAddr().String())
+	var id int
+	if string(prefix) == common.BRIDGE_CHALLENGE {
+		nonce := crypt.GetRandomString(32)
+		if _, wErr := c.Write([]byte(nonce)); wErr != nil {
+			_ = c.Close()
+			return
+		}
+		resp, rErr := c.GetShortContent(64)
+		if rErr != nil {
+			_ = c.Close()
+			return
+		}
+		id, err = file.GetDb().GetIdByChallengeResponse(string(resp), nonce, c.Conn.RemoteAddr().String())
+	} else {
+		allowLegacy := strings.TrimSpace(beego.AppConfig.DefaultString("allow_legacy_vkey_auth", ""))
+		if strings.EqualFold(allowLegacy, "false") || allowLegacy == "0" {
+			logs.Warn("rejected legacy static vkey auth from %s (allow_legacy_vkey_auth=false)", c.Conn.RemoteAddr())
+			s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
+			s.verifyError(c)
+			return
+		}
+		rest, rErr := c.GetShortContent(28)
+		if rErr != nil {
+			_ = c.Close()
+			return
+		}
+		id, err = file.GetDb().GetIdByVerifyKey(string(prefix)+string(rest), c.Conn.RemoteAddr().String())
+	}
 	if err != nil {
 		logs.Info("Current client connection validation error, close this client:", c.Conn.RemoteAddr())
 		s.recordBridgeAuthFail(c.Conn.RemoteAddr().String())
@@ -472,16 +515,58 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			_ = c.Close()
 			return
 		}
+		s.clientOpMu.Lock()
+		if s.closed {
+			s.clientOpMu.Unlock()
+			_ = c.Close()
+			return
+		}
+		s.wg.Add(1)
+		s.clientOpMu.Unlock()
 		_ = binary.Write(c, binary.LittleEndian, isPub)
-		go s.getConfig(c, isPub, client)
+		c.SetAlive(s.tunnelType)
+		go func() {
+			defer s.wg.Done()
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				select {
+				case <-s.stopCh:
+					_ = c.Close()
+				case <-done:
+				}
+			}()
+			s.getConfig(c, isPub, client)
+		}()
+		return
 	case common.WORK_REGISTER:
 		if isPub {
 			_ = c.Close()
 			return
 		}
-		go s.register(c)
+		s.clientOpMu.Lock()
+		if s.closed {
+			s.clientOpMu.Unlock()
+			_ = c.Close()
+			return
+		}
+		s.wg.Add(1)
+		s.clientOpMu.Unlock()
+		go func() {
+			defer s.wg.Done()
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				select {
+				case <-s.stopCh:
+					_ = c.Close()
+				case <-done:
+				}
+			}()
+			s.register(c)
+		}()
 		return
-	case common.WORK_SECRET:
+	case common.WORK_SECRET, common.WORK_SECRET_CRYPT:
 		if s.isSecretIPBlocked(c.Conn.RemoteAddr().String()) {
 			_ = c.Close()
 			return
@@ -505,8 +590,10 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			}
 			s.clearSecretAuthFail(c.Conn.RemoteAddr().String())
 			c.SetAlive(s.tunnelType)
+			sec := conn.NewSecret(string(b), c)
+			sec.Crypt = typeVal == common.WORK_SECRET_CRYPT
 			select {
-			case s.SecretChan <- conn.NewSecret(string(b), c):
+			case s.SecretChan <- sec:
 			case <-s.stopCh:
 				_ = c.Close()
 			case <-time.After(5 * time.Second):
@@ -541,7 +628,7 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 		if oldFile != nil {
 			_ = oldFile.Close()
 		}
-	case common.WORK_P2P:
+	case common.WORK_P2P, common.WORK_P2P_CRYPT:
 		defer c.Close()
 		if s.isSecretIPBlocked(c.Conn.RemoteAddr().String()) {
 			return
@@ -553,11 +640,13 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 			var taskClient *file.Client
 			var taskStatus bool
 			var taskMode string
+			var taskTarget *file.Target
 			if t != nil {
 				t.RLock()
 				taskClient = t.Client
 				taskStatus = t.Status
 				taskMode = t.Mode
+				taskTarget = t.Target
 				t.RUnlock()
 			}
 			if t == nil || taskClient == nil || !taskStatus || taskMode != "p2p" {
@@ -575,13 +664,23 @@ func (s *Bridge) typeDeal(typeVal string, c *conn.Conn, id int, vs string) {
 					if sig == nil {
 						return
 					}
+					taskCrypt, _ := taskClient.SnapshotConfig()
+					useCrypt := taskCrypt || typeVal == common.WORK_P2P_CRYPT
+					meta := buildP2PSessionMeta(taskTarget, useCrypt)
+					providerMetaBytes, _ := json.Marshal(meta)
+					visitorMetaBytes, _ := json.Marshal(conn.P2PSessionMeta{
+						Crypt: meta.Crypt,
+						Nonce: meta.Nonce,
+					})
 					svrAddr := net.JoinHostPort(beego.AppConfig.DefaultString("p2p_ip", ""), beego.AppConfig.DefaultString("p2p_port", ""))
 					cl.sigWriteMu.Lock()
-					_, _ = sig.Write([]byte(common.NEW_UDP_CONN))
+					_, _ = sig.Write([]byte(common.NEW_UDP_CONN_V2))
 					_ = sig.WriteLenContent([]byte(svrAddr))
 					_ = sig.WriteLenContent(b)
+					_ = sig.WriteLenContent(providerMetaBytes)
 					cl.sigWriteMu.Unlock()
 					_ = c.WriteLenContent([]byte(svrAddr))
+					_ = c.WriteLenContent(visitorMetaBytes)
 				}
 			}
 		}
@@ -629,24 +728,66 @@ func (s *Bridge) register(c *conn.Conn) {
 	s.Register.Store(ip, now.Add(time.Hour*time.Duration(hour)))
 }
 
+func buildP2PSessionMeta(taskTarget *file.Target, useCrypt bool) conn.P2PSessionMeta {
+	meta := conn.P2PSessionMeta{
+		Crypt: useCrypt,
+		Nonce: crypt.GetRandomString(16),
+	}
+	if allowAny, err := beego.AppConfig.Bool("p2p_allow_any_target"); err == nil && allowAny {
+		meta.AllowAnyTarget = true
+	}
+	if allowUDP5, err := beego.AppConfig.Bool("p2p_allow_udp5"); err == nil && allowUDP5 {
+		meta.AllowUDP5 = true
+	}
+	if taskTarget != nil {
+		taskTarget.RLock()
+		raw := taskTarget.TargetStr
+		taskTarget.RUnlock()
+		for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if line == "*" {
+				meta.AllowAnyTarget = true
+				if _, err := beego.AppConfig.Bool("p2p_allow_udp5"); err != nil {
+					meta.AllowUDP5 = true
+				}
+				continue
+			}
+			meta.Targets = append(meta.Targets, common.FormatAddress(line))
+		}
+	}
+	return meta
+}
+
 func (s *Bridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (target net.Conn, err error) {
+	if s.ipVerify {
+		ip := common.GetIpByAddr(link.RemoteAddr)
+		if v, ok := s.Register.Load(ip); !ok {
+			return nil, fmt.Errorf("The ip %s is not in the validation list", ip)
+		} else if !v.(time.Time).After(time.Now()) {
+			return nil, fmt.Errorf("The validity of the ip %s has expired", ip)
+		}
+	}
 	if link.LocalProxy {
 		timeout := link.Option.Timeout
 		if timeout <= 0 {
 			timeout = 5 * time.Second
 		}
-		target, err = net.DialTimeout("tcp", link.Host, timeout)
+		dialNet := common.CONN_TCP
+		if link.ConnType == common.CONN_UDP {
+			dialNet = common.CONN_UDP
+		}
+		// LocalProxy dials the backend directly from NPS without mux/TLS/Snappy framing.
+		link.Crypt = false
+		link.Compress = false
+		allowSpec := beego.AppConfig.DefaultString("local_proxy_allow_cidrs", "")
+		blockSpec := beego.AppConfig.DefaultString("local_proxy_block_cidrs", "")
+		target, err = common.DialLocalProxy(dialNet, link.Host, timeout, allowSpec, blockSpec)
 		return
 	}
 	if v, ok := s.Client.Load(clientId); ok {
-		if s.ipVerify {
-			ip := common.GetIpByAddr(link.RemoteAddr)
-			if v, ok := s.Register.Load(ip); !ok {
-				return nil, fmt.Errorf("The ip %s is not in the validation list", ip)
-			} else if !v.(time.Time).After(time.Now()) {
-				return nil, fmt.Errorf("The validity of the ip %s has expired", ip)
-			}
-		}
 		cl := v.(*Client)
 		cl.mu.Lock()
 		var tunnel *nps_mux.Mux
@@ -846,7 +987,7 @@ loop:
 			// Never allow remote config clients to load arbitrary server-side TLS files or bypass allow_local_proxy.
 			h.CertFilePath = ""
 			h.KeyFilePath = ""
-			if !allowLocalProxy {
+			if !allowLocalProxy || isPub {
 				h.Target.LocalProxy = false
 			}
 			h.Client = client
@@ -864,7 +1005,7 @@ loop:
 					_ = c.WriteAddFail()
 					break loop
 				}
-				if err := file.GetDb().NewHost(h); err != nil {
+				if err := file.GetDb().NewHostWithQuota(h); err != nil {
 					fail = true
 					_ = c.WriteAddFail()
 					break loop
@@ -899,11 +1040,18 @@ loop:
 			if t.Target == nil {
 				t.Target = new(file.Target)
 			}
-			if !allowLocalProxy {
+			if !allowLocalProxy || isPub {
 				t.Target.LocalProxy = false
 			}
 			if !allowMultiIP {
 				t.ServerIp = ""
+			} else {
+				t.ServerIp = strings.TrimSpace(t.ServerIp)
+				if t.ServerIp != "" && net.ParseIP(t.ServerIp) == nil {
+					fail = true
+					_ = c.WriteAddFail()
+					break loop
+				}
 			}
 			ports := common.GetPorts(t.Ports)
 			targets := common.GetPorts(t.Target.TargetStr)
@@ -921,7 +1069,7 @@ loop:
 			}
 			for i := 0; i < len(ports); i++ {
 				maxTun := client.GetMaxTunnelNum()
-				if maxTun != 0 && client.GetTunnelNum() >= maxTun {
+				if maxTun != 0 && (client.GetTunnelNum()+client.GetHostNum()) >= maxTun {
 					fail = true
 					_ = c.WriteAddFail()
 					break loop

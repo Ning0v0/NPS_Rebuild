@@ -80,8 +80,7 @@ func (https *HttpsServer) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certi
 		serverName = hello.ServerName
 	}
 	if serverName != "" {
-		r := buildHttpsRequest(serverName)
-		if host, err := file.GetDb().GetInfoByHost(serverName, r); err == nil {
+		if host, err := file.GetDb().GetCertHostBySNI(serverName); err == nil {
 			host.RLock()
 			certPath := host.CertFilePath
 			keyPath := host.KeyFilePath

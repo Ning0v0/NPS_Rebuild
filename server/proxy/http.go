@@ -37,9 +37,11 @@ type cachedHTTPResponse struct {
 
 type httpServer struct {
 	BaseServer
+	ReadyState
 	httpPort      int
 	httpsPort     int
 	httpServer    *http.Server
+	httpListener  net.Listener
 	httpsServer   *HttpsServer
 	httpsListener net.Listener
 	useCache      bool
@@ -69,57 +71,69 @@ func NewHttp(bridge *bridge.Bridge, c *file.Tunnel, httpPort, httpsPort int, use
 	return s
 }
 
-func (s *httpServer) Start() error {
+func (s *httpServer) Start() (retErr error) {
+	defer func() {
+		s.SignalReady(retErr)
+	}()
 	var err error
 	if s.ErrorContent, err = common.ReadAllFromFile(filepath.Join(common.GetRunPath(), "web", "static", "page", "error.html")); err != nil {
 		s.ErrorContent = []byte("nps 404")
 	}
+	var httpL, httpsL net.Listener
 	if s.httpPort > 0 {
-		srv := s.NewServer(s.httpPort, "http")
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return nil
+		httpL, err = connection.GetHttpListener()
+		if err != nil {
+			logs.Error("start http listener error:", err)
+			return err
 		}
-		s.httpServer = srv
+	}
+	if s.httpsPort > 0 {
+		httpsL, err = connection.GetHttpsListener()
+		if err != nil {
+			if httpL != nil {
+				_ = httpL.Close()
+			}
+			logs.Error("start https listener error:", err)
+			return err
+		}
+	}
+	var httpSrv *http.Server
+	var hs *HttpsServer
+	if httpL != nil {
+		httpSrv = s.NewServer(s.httpPort, "http")
+	}
+	if httpsL != nil {
+		hs = NewHttpsServer(httpsL, s.Bridge, s.useCache, s.cacheLen)
+		hs.addOrigin = s.addOrigin
+		hs.ErrorContent = s.ErrorContent
+	}
+	s.mu.Lock()
+	if s.closed {
 		s.mu.Unlock()
+		if httpL != nil {
+			_ = httpL.Close()
+		}
+		if httpsL != nil {
+			_ = httpsL.Close()
+		}
+		return nil
+	}
+	s.httpServer = httpSrv
+	s.httpListener = httpL
+	s.httpsListener = httpsL
+	s.httpsServer = hs
+	s.mu.Unlock()
+	s.SignalReady(nil)
+
+	if httpSrv != nil && httpL != nil {
 		go func() {
-			l, err := connection.GetHttpListener()
-			if err != nil {
-				logs.Error("start http listener error:", err)
-				return
-			}
-			s.mu.Lock()
-			isClosed := s.closed
-			s.mu.Unlock()
-			if isClosed {
-				_ = l.Close()
-				return
-			}
-			if err = srv.Serve(l); err != nil && err != http.ErrServerClosed {
+			if err = httpSrv.Serve(httpL); err != nil && err != http.ErrServerClosed {
 				logs.Error("http proxy server stopped:", err)
 			}
 		}()
 	}
-	if s.httpsPort > 0 {
+	if hs != nil {
 		go func() {
-			l, err := connection.GetHttpsListener()
-			if err != nil {
-				logs.Error("start https listener error:", err)
-				return
-			}
-			hs := NewHttpsServer(l, s.Bridge, s.useCache, s.cacheLen)
-			hs.addOrigin = s.addOrigin
-			hs.ErrorContent = s.ErrorContent
-			s.mu.Lock()
-			if s.closed {
-				s.mu.Unlock()
-				_ = l.Close()
-				return
-			}
-			s.httpsListener = l
-			s.httpsServer = hs
-			s.mu.Unlock()
 			if err := hs.Start(); err != nil && err != http.ErrServerClosed {
 				logs.Error("https proxy server stopped:", err)
 			}
@@ -129,9 +143,11 @@ func (s *httpServer) Start() error {
 }
 
 func (s *httpServer) Close() error {
+	s.SignalReady(net.ErrClosed)
 	s.mu.Lock()
 	s.closed = true
 	httpSrv := s.httpServer
+	httpL := s.httpListener
 	httpsSrv := s.httpsServer
 	httpsL := s.httpsListener
 	s.mu.Unlock()
@@ -144,6 +160,9 @@ func (s *httpServer) Close() error {
 	}
 	if httpSrv != nil {
 		_ = httpSrv.Close()
+	}
+	if httpL != nil {
+		_ = httpL.Close()
 	}
 	return nil
 }

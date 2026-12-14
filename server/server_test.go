@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Ning0v0/NPS_Rebuild/lib/file"
 	"github.com/Ning0v0/NPS_Rebuild/server/connection"
+	"github.com/Ning0v0/NPS_Rebuild/server/proxy"
 	"github.com/Ning0v0/NPS_Rebuild/server/test"
 	beego "github.com/beego/beego/v2/server/web"
 )
@@ -189,4 +191,92 @@ func TestGetTunnelAllClientsDashboardIPLimitAndSharedPmuxConfig(t *testing.T) {
 
 	// Shared pmux ports on bridge_port must pass config check without fatal
 	test.TestServerConfig()
+}
+
+func TestRunListNoCollisionAndAddTaskBindFailure(t *testing.T) {
+	tmp := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmp, "conf"), 0755)
+	httpPort := func() int {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("alloc http port: %v", err)
+		}
+		p := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		return p
+	}()
+	webPort := func() int {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("alloc web port: %v", err)
+		}
+		p := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		return p
+	}()
+	confPath := filepath.Join(tmp, "conf", "nps.conf")
+	body := fmt.Sprintf("appname = nps\nrunmode = dev\nbridge_type = tcp\nbridge_port = 0\nhttp_proxy_ip = 127.0.0.1\nhttp_proxy_port = %d\nhttps_proxy_port = 0\nweb_ip = 127.0.0.1\nweb_port = %d\nweb_open_ssl = false\ntrusted_proxies = 127.0.0.1\n", httpPort, webPort)
+	_ = os.WriteFile(confPath, []byte(body), 0600)
+	_ = beego.LoadAppConfig("ini", confPath)
+	file.InitDbForTest(tmp)
+	connection.InitConnectionService()
+
+	RunList.Range(func(k, _ interface{}) bool {
+		RunList.Delete(k)
+		return true
+	})
+
+	ws := NewMode(nil, &file.Tunnel{Id: WebServerTaskID, Mode: "webServer"})
+	if ws == nil {
+		t.Fatal("expected WebServer from NewMode")
+	}
+	RunList.Store(WebServerTaskID, ws)
+	go func() { _ = ws.Start() }()
+	time.Sleep(100 * time.Millisecond)
+
+	if _, ok := RunList.Load(WebServerTaskID); !ok {
+		t.Fatal("expected WebServerTaskID in RunList")
+	}
+	if _, ok := RunList.Load(HttpHostServerTaskID); !ok {
+		t.Fatal("expected HttpHostServerTaskID in RunList without colliding with WebServerTaskID")
+	}
+
+	Shutdown()
+
+	// Both http_proxy_port and web_port must be released after Shutdown()
+	lHTTP, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", httpPort))
+	if err != nil {
+		t.Fatalf("http_proxy_port %d was leaked on Shutdown: %v", httpPort, err)
+	}
+	_ = lHTTP.Close()
+	lWeb, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", webPort))
+	if err != nil {
+		t.Fatalf("web_port %d was leaked on Shutdown: %v", webPort, err)
+	}
+	_ = lWeb.Close()
+
+	// AddTask must synchronously return bind failure (e.g., invalid ServerIp) and clean RunList
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("alloc probe port: %v", err)
+	}
+	freePort := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	failTask := &file.Tunnel{
+		Id:       777,
+		Port:     freePort,
+		ServerIp: "not-an-ip",
+		Mode:     "tcp",
+		Status:   true,
+		Client:   &file.Client{Id: 1, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}},
+		Target:   &file.Target{TargetStr: "127.0.0.1:80"},
+		Flow:     &file.Flow{},
+	}
+	if err := AddTask(failTask); err == nil {
+		t.Fatal("expected AddTask to synchronously return bind failure for invalid ServerIp")
+	}
+	if _, running := RunList.Load(777); running {
+		t.Fatal("failed AddTask left entry 777 in RunList")
+	}
+	_ = proxy.NewBaseServer(nil, nil)
 }

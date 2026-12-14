@@ -15,6 +15,7 @@ COPY --from=builder /out/nps /nps
 COPY --from=builder /src/web /web
 VOLUME /conf
 # Note: Mount a writable /conf directory (not a single file) so nps can persist web.pem/web.key and updated credentials.
-# If listening only on unprivileged ports (>1024), you may optionally run with: --user 65532:65532
+# Non-root deployment (recommended): if listening on unprivileged ports (>1024), or with CAP_NET_BIND_SERVICE for 80/443,
+# run with: docker run --user 65532:65532 --cap-add=NET_BIND_SERVICE ... (ensure the mounted /conf volume is writable by UID 65532).
 EXPOSE 80 443 8024 8080
 ENTRYPOINT ["/nps"]
