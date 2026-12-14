@@ -710,23 +710,35 @@ allow_multi_ip = true
 		t.Fatalf("listen: %v", err)
 	}
 	defer ln.Close()
+	var srvWG sync.WaitGroup
+	srvWG.Add(1)
 	go func() {
+		defer srvWG.Done()
 		for {
 			raw, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go b.cliProcess(conn.NewConn(crypt.NewTlsServerConn(raw)))
+			srvWG.Add(1)
+			go func(c net.Conn) {
+				defer srvWG.Done()
+				b.cliProcess(conn.NewConn(crypt.NewTlsServerConn(c)))
+			}(raw)
 		}
 	}()
 	client.SetBridgeTLS(true)
 	defer client.SetBridgeTLS(false)
 	nc, err := client.NewConn("tcp", cli.VerifyKey, ln.Addr().String(), common.WORK_CONFIG, "")
 	if err != nil {
+		_ = ln.Close()
+		_ = b.Close()
+		srvWG.Wait()
 		t.Fatalf("NewConn over BridgeTLS + challenge-response failed: %v", err)
 	}
 	_ = nc.Close()
 	_ = ln.Close()
+	_ = b.Close()
+	srvWG.Wait()
 	_ = b.Close()
 
 	// 3. LocalProxy SSRF protection, ip_limit enforcement, and UDP LocalProxy
