@@ -179,7 +179,7 @@ func startTestBridge(t *testing.T, port int, tp string) func() {
 		defer close(dealDone)
 		server.DealBridgeTask()
 	}()
-	return func() {
+	cleanup := func() {
 		server.Shutdown()
 		select {
 		case <-bridgeDone:
@@ -190,6 +190,21 @@ func startTestBridge(t *testing.T, port int, tp string) func() {
 		case <-time.After(3 * time.Second):
 		}
 	}
+	readyErrCh := make(chan error, 1)
+	go func() {
+		readyErrCh <- server.Bridge.WaitReady()
+	}()
+	select {
+	case err := <-readyErrCh:
+		if err != nil {
+			cleanup()
+			t.Fatalf("bridge failed to bind %s:%d: %v", tp, port, err)
+		}
+	case <-time.After(5 * time.Second):
+		cleanup()
+		t.Fatalf("bridge did not become ready on %s:%d within 5s", tp, port)
+	}
+	return cleanup
 }
 
 func waitBridgeClientReady(t *testing.T, clientID int, timeout time.Duration) {

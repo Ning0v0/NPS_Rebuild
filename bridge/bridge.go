@@ -88,6 +88,9 @@ type Bridge struct {
 	limiterOnce    sync.Once
 	vkeyLimiter    *common.IPRateLimiter
 	secretLimiter  *common.IPRateLimiter
+	readyCh        chan struct{}
+	readyOnce      sync.Once
+	readyErr       error
 }
 
 const (
@@ -147,6 +150,7 @@ func NewTunnel(tunnelPort int, tunnelType string, ipVerify bool, runList *sync.M
 		runList:        runList,
 		disconnectTime: disconnectTime,
 		stopCh:         make(chan struct{}),
+		readyCh:        make(chan struct{}),
 	}
 	if tlsOn, err := beego.AppConfig.Bool("bridge_tls"); err == nil && tlsOn {
 		b.bridgeTLS.Store(true)
@@ -159,10 +163,30 @@ func (s *Bridge) SetBridgeTLS(enabled bool) {
 	s.bridgeTLS.Store(enabled)
 }
 
+func (s *Bridge) signalReady(err error) {
+	if s.readyCh == nil {
+		return
+	}
+	s.readyOnce.Do(func() {
+		s.readyErr = err
+		close(s.readyCh)
+	})
+}
+
+// WaitReady blocks until StartTunnel has bound its listener (or failed/closed).
+func (s *Bridge) WaitReady() error {
+	if s.readyCh == nil {
+		return nil
+	}
+	<-s.readyCh
+	return s.readyErr
+}
+
 func (s *Bridge) Close() error {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 	})
+	s.signalReady(net.ErrClosed)
 	s.listenerMu.Lock()
 	l := s.listener
 	s.listenerMu.Unlock()
@@ -188,6 +212,7 @@ func (s *Bridge) StartTunnel() error {
 	s.clientOpMu.Lock()
 	if s.closed {
 		s.clientOpMu.Unlock()
+		s.signalReady(net.ErrClosed)
 		return nil
 	}
 	s.wg.Add(1)
@@ -203,25 +228,30 @@ func (s *Bridge) StartTunnel() error {
 			bridgePort = strconv.Itoa(s.TunnelPort)
 		}
 		addr := net.JoinHostPort(beego.AppConfig.DefaultString("bridge_ip", ""), bridgePort)
-		return conn.NewKcpListenerAndProcessWithSetter(addr, func(l net.Listener) {
+		err := conn.NewKcpListenerAndProcessWithSetter(addr, func(l net.Listener) {
 			s.listenerMu.Lock()
 			s.listener = l
 			s.listenerMu.Unlock()
+			s.signalReady(nil)
 		}, func(c net.Conn) {
 			if s.bridgeTLS.Load() {
 				c = crypt.NewTlsServerConn(c)
 			}
 			s.cliProcess(conn.NewConn(c))
 		})
+		s.signalReady(err)
+		return err
 	} else {
 		listener, err := connection.GetBridgeListener(s.tunnelType)
 		if err != nil {
 			logs.Error(err)
+			s.signalReady(err)
 			return err
 		}
 		s.listenerMu.Lock()
 		s.listener = listener
 		s.listenerMu.Unlock()
+		s.signalReady(nil)
 		conn.Accept(listener, func(c net.Conn) {
 			if s.bridgeTLS.Load() {
 				c = crypt.NewTlsServerConn(c)
