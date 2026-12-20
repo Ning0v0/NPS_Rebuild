@@ -33,6 +33,16 @@ jobs:
           CGO_ENABLED=0 go build -trimpath ./cmd/npc
           rm -f nps npc
 
+      - name: Install CGo/GUI headers for full-module checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev xorg-dev
+
+      - name: Build C SDK
+        run: |
+          CGO_ENABLED=1 go build -buildmode=c-shared -o /tmp/libnpc_check.so ./cmd/npc-sdk
+          rm -f /tmp/libnpc_check.so /tmp/libnpc_check.h
+
       - name: Verify cross-platform builds
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/nps
@@ -46,7 +56,48 @@ jobs:
         run: make vet
 
       - name: Vulnerability scan (govulncheck)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./bridge/... ./client/... ./cmd/npc/... ./cmd/nps/... ./lib/... ./server/... ./web/...
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  trivy-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Trivy filesystem vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Build local Docker images for scanning
+        run: |
+          docker build -f Dockerfile.nps -t nps:trivy .
+          docker build -f Dockerfile.npc -t npc:trivy .
+
+      - name: Trivy nps container image scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'nps:trivy'
+          scanners: 'vuln'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Trivy npc container image scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'npc:trivy'
+          scanners: 'vuln'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
 
   test-matrix:
     # The weekly schedule only runs vet-and-vuln to conserve macOS/Windows runner quota.

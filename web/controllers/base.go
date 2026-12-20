@@ -354,6 +354,7 @@ func (s *BaseController) Prepare() {
 	}
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Data["version"] = version.VERSION
+	s.Data["csp_nonce"] = GetCSPNonce(s.Ctx)
 	controllerName, actionName := s.GetControllerAndAction()
 	if strings.HasSuffix(controllerName, "Controller") {
 		s.controllerName = strings.ToLower(controllerName[0 : len(controllerName)-len("Controller")])
@@ -473,6 +474,7 @@ func (s *BaseController) Prepare() {
 func (s *BaseController) display(tpl ...string) {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Data["version"] = version.VERSION
+	s.Data["csp_nonce"] = GetCSPNonce(s.Ctx)
 	var tplname string
 	if s.Data["menu"] == nil {
 		s.Data["menu"] = s.actionName
@@ -499,6 +501,7 @@ func (s *BaseController) display(tpl ...string) {
 func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.DefaultString("web_base_url", "")
 	s.Data["version"] = version.VERSION
+	s.Data["csp_nonce"] = GetCSPNonce(s.Ctx)
 	if s.Data["menu"] == nil {
 		s.Data["menu"] = ""
 	}

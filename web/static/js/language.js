@@ -72,7 +72,7 @@
 				languages['default'] = languages['content']['default'];
 				languages['navigator'] = (getCookie ('lang') || navigator.language || navigator.browserLanguage);
 				for(var key in languages['menu']){
-					$('#languagemenu').next().append('<li lang="' + escapeHtml(key) + '"><a class="dropdown-item"><img src="' + escapeHtml(window.nps.web_base_url) + '/static/img/flag/' + escapeHtml(key) + '.png"> ' + escapeHtml(languages['menu'][key]) +'</a></li>');
+					$('#languagemenu').next().append('<li lang="' + escapeHtml(key) + '"><a class="dropdown-item" href="#"><img src="' + escapeHtml(window.nps.web_base_url) + '/static/img/flag/' + escapeHtml(key) + '.png"> ' + escapeHtml(languages['menu'][key]) +'</a></li>');
 					if ( key == languages['navigator'] ) languages['current'] = key;
 				}
 				$('#languagemenu').attr('lang',(languages['current'] || languages['default']));
@@ -127,11 +127,47 @@
 
 })(jQuery);
 
+if ($.fn && $.fn.bootstrapTable && $.fn.bootstrapTable.defaults) {
+	$.fn.bootstrapTable.defaults.iconsPrefix = 'fa';
+}
+
 $(document).ready(function () {
 	$('body').cloudLang();
-	$('body').on('click','li[lang]',function(){
-		$('#languagemenu').attr('lang',$(this).attr('lang'));
-		$('body').setLang ('');
+	$('body').on('click', 'li[lang]', function (e) {
+		e.preventDefault();
+		$('#languagemenu').attr('lang', $(this).attr('lang'));
+		$('body').setLang('');
+	});
+	$('body').on('click', '#logout-link', function (e) {
+		e.preventDefault();
+		var form = document.getElementById('logout-form');
+		if (form) {
+			form.submit();
+		}
+	});
+	$('body').on('click', '.js-history-back', function (e) {
+		e.preventDefault();
+		window.history.back();
+	});
+	$('body').on('click', '.js-submit-action', function (e) {
+		e.preventDefault();
+		var el = $(this);
+		var action = el.attr('data-action');
+		var url = el.attr('data-url');
+		var id = parseInt(el.attr('data-id'), 10);
+		var payload = { id: id };
+		var statusAttr = el.attr('data-status');
+		if (typeof statusAttr !== 'undefined' && statusAttr !== '') {
+			payload.status = parseInt(statusAttr, 10);
+		}
+		submitform(action, url, payload);
+	});
+	$('body').on('click', '.js-submit-form', function (e) {
+		e.preventDefault();
+		var el = $(this);
+		var action = el.attr('data-action');
+		var url = el.attr('data-url');
+		submitform(action, url, el.closest('form').serializeArray());
 	});
 });
 

@@ -5,29 +5,29 @@
             <div class="ibox-content">
                 <form class="form-horizontal">
                     <input type="hidden" name="id" value="{{.h.Id}}">
-                    <div class="form-group">
+                    <div class="form-group mb-3">
                         <label class="control-label font-bold" langtag="word-clientid"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.Client.Id}}" class="form-control" type="text" name="client_id" placeholder="" langtag="word-clientid">
                         </div>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group mb-3">
                         <label class="control-label font-bold" langtag="word-remark"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.Remark}}" class="form-control" type="text" name="remark"
                                    placeholder="remark">
                         </div>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group mb-3">
                         <label class="control-label font-bold" langtag="word-host"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.Host}}" class="form-control" type="text" name="host" placeholder="" langtag="info-suchashost">
                         </div>
                     </div>
-                    <div class="form-group" id="scheme">
+                    <div class="form-group mb-3" id="scheme">
                         <label class="control-label font-bold" langtag="word-scheme"></label>
                         <div class="col-sm-10">
-                            <select id="scheme_select" class="form-control" name="scheme">
+                            <select id="scheme_select" class="form-control form-select" name="scheme">
                                 <option {{if eq "all" .h.Scheme}}selected{{end}} value="all" langtag="word-all"></option>
                                 <option {{if eq "http" .h.Scheme}}selected{{end}} value="http" langtag="word-http"></option>
                                 <option {{if eq "https" .h.Scheme}}selected{{end}} value="https" langtag="word-https"></option>
@@ -36,13 +36,13 @@
                     </div>
                 {{if eq true .isAdmin}}
                 {{if eq false .https_just_proxy}}
-                    <div class="form-group" id="cert_file">
+                    <div class="form-group mb-3" id="cert_file">
                         <label class="control-label font-bold" langtag="word-httpscert"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.CertFilePath}}" class="form-control" type="text" name="cert_file_path" placeholder="" langtag="info-unrestricted">
                         </div>
                     </div>
-                    <div class="form-group" id="key_file">
+                    <div class="form-group mb-3" id="key_file">
                         <label class="control-label font-bold" langtag="word-httpskey"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.KeyFilePath}}" class="form-control" type="text" name="key_file_path" placeholder="" langtag="info-unrestricted">
@@ -50,24 +50,24 @@
                     </div>
                 {{end}}
                 {{end}}
-                    <div class="form-group">
+                    <div class="form-group mb-3">
                         <label class="control-label font-bold" langtag="word-urlroute"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.Location}}" class="form-control" type="text" name="location" placeholder="" langtag="info-unrestricted">
                         </div>
                     </div>
                 {{if eq true .allow_local_proxy}}
-                    <div class="form-group" id="local_proxy">
+                    <div class="form-group mb-3" id="local_proxy">
                         <label class="control-label font-bold" langtag="word-proxytolocal"></label>
                         <div class="col-sm-10">
-                            <select class="form-control" name="local_proxy">
+                            <select class="form-control form-select" name="local_proxy">
                                 <option {{if eq false .h.Target.LocalProxy}}selected{{end}} value="0" langtag="word-no"></option>
                                 <option {{if eq true .h.Target.LocalProxy}}selected{{end}} value="1" langtag="word-yes"></option>
                             </select>
                         </div>
                     </div>
                 {{end}}
-                    <div class="form-group">
+                    <div class="form-group mb-3">
                         <label class="control-label font-bold" langtag="word-target"></label>
                         <div class="col-sm-10">
                         <textarea class="form-control" rows="4" type="text" name="target" placeholder="" langtag="info-suchasiplist">{{.h.Target.TargetStr}}</textarea>
@@ -75,7 +75,7 @@
 
                         </div>
                     </div>
-                    <div class="form-group" id="header">
+                    <div class="form-group mb-3" id="header">
                         <label class="control-label font-bold" langtag="word-requestheader"></label>
                         <div class="col-sm-10">
                         <textarea class="form-control" rows="4" type="text" name="header" placeholder="Cache-Control: no-cache">{{.h.HeaderChange}}</textarea>
@@ -83,16 +83,16 @@
                         </div>
 
                     </div>
-                    <div class="form-group" id="hostchange">
+                    <div class="form-group mb-3" id="hostchange">
                         <label class="control-label font-bold" langtag="word-requesthost"></label>
                         <div class="col-sm-10">
                             <input value="{{.h.HostChange}}" class="form-control" value="" type="text" name="hostchange" placeholder="" langtag="word-requesthost">
                         </div>
                     </div>
                     <div class="hr-line-dashed"></div>
-                    <div class="form-group">
-                        <div class="col-sm-4 col-sm-offset-2">
-                            <button class="btn btn-success" type="button" onclick="submitform('edit', '{{.web_base_url}}/index/edithost', $('form').serializeArray())">
+                    <div class="form-group mb-3">
+                        <div class="col-sm-4 offset-sm-2">
+                            <button class="btn btn-success js-submit-form" type="button" data-action="edit" data-url="{{.web_base_url}}/index/edithost">
                                 <i class="fa fa-fw fa-lg fa-save"></i> <span langtag="word-save"></span>
                             </button>
                         </div>
@@ -103,7 +103,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{.csp_nonce}}">
     function toggleCertFields() {
         if ($("#scheme_select").val() == "all" || $("#scheme_select").val() == "https") {
             $("#cert_file").css("display", "block")

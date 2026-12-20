@@ -35,7 +35,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{.csp_nonce}}">
     /*bootstrap table*/
     $('#table').bootstrapTable({
         toolbar: "#toolbar",
@@ -156,8 +156,8 @@
                 formatter: function (value, row, index) {
                     var id = parseInt(row.Id, 10)
                     var btn_group = '<div class="btn-group">'
-                    btn_group += "<a onclick=\"submitform('delete', '{{.web_base_url}}/index/delhost', {'id':" + id
-                    btn_group += '})" class="btn btn-outline btn-danger"><i class="fa fa-trash"></i></a>'
+                    btn_group += '<a href="#" data-action="delete" data-url="{{.web_base_url}}/index/delhost" data-id="' + id
+                    btn_group += '" class="btn btn-outline btn-danger js-submit-action"><i class="fa fa-trash"></i></a>'
                     btn_group += '<a href="{{.web_base_url}}/index/edithost?id=' + id
                     btn_group += '" class="btn btn-outline btn-success"><i class="fa fa-edit"></i></a></div>'
                     return btn_group

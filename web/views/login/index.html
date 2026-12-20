@@ -17,8 +17,7 @@
 
 	<!-- Latest compiled and minified JavaScript -->
 	<script src="{{.web_base_url}}/static/js/jquery-3.7.1.min.js"></script>
-	<script src="{{.web_base_url}}/static/js/popper.min.js"></script>
-	<script src="{{.web_base_url}}/static/js/bootstrap.min.js"></script>
+	<script src="{{.web_base_url}}/static/js/bootstrap.bundle.min.js"></script>
     <!-- Latest compiled and minified Locales -->
     <script src="{{.web_base_url}}/static/js/language.js" type="text/javascript"></script>
 
@@ -30,8 +29,8 @@
 <div></div>
             <h1 style="margin:0px" class="navbar-header font-bold" langtag="application"></h1>
             <span class="btn-group dropdown">
-                <button id="languagemenu" class="btn btn-primary dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"><i class="fa fa-globe-asia fa-lg"></i><span></span></button>
-                <ul class="dropdown-menu"></ul>
+                <button id="languagemenu" class="btn btn-primary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false"><i class="fa fa-globe-asia fa-lg"></i><span></span></button>
+                <ul class="dropdown-menu dropdown-menu-end"></ul>
             </span>
         </nav>
     </div>
@@ -55,17 +54,17 @@
 
         <div class="col-md-6 mt-3">
             <div class="ibox-content">
-                <form class="m-t" onsubmit="return false">
-                    <div class="form-group">
+                <form id="login-form" class="m-t">
+                    <div class="form-group mb-3">
                         <input name="username" class="form-control" placeholder="username" required="" langtag="word-username">
                     </div>
-                    <div class="form-group">
+                    <div class="form-group mb-3">
                         <input name="password" type="password" class="form-control" placeholder="password" required="" langtag="word-password">
                     </div>
-                    <button onclick="login()" class="btn btn-primary block full-width m-b" langtag="word-login"></button>
+                    <button type="submit" class="btn btn-primary block full-width m-b" langtag="word-login"></button>
                 {{if eq true .register_allow}}
                     <p class="text-muted text-center"><small langtag="info-noaccount"></small></p>
-                    <a class="btn btn-sm btn-white btn-block" href="{{.web_base_url}}/login/register" langtag="word-register"></a>
+                    <a class="btn btn-sm btn-white d-block w-100" href="{{.web_base_url}}/login/register" langtag="word-register"></a>
                 {{end}}
                 </form>
             </div>
@@ -73,14 +72,14 @@
     </div>
     <hr/>
     <div class="footer" style="position: unset;">
-        <div class="pull-right">
+        <div class="float-end">
             <span langtag="word-readmore"></span> <strong><a href="https://github.com/Ning0v0/NPS_Rebuild" langtag="word-go"></a></strong>
         </div>
         <div><strong langtag="word-copyright"></strong> <span langtag="application"></span> &copy; 2018-2026</div>
     </div>
 </div>
 
-<script type="text/javascript">
+<script nonce="{{.csp_nonce}}">
     window.nps = { "web_base_url": {{.web_base_url}} }
     // Login Page Flipbox control
     function login() {
@@ -102,6 +101,12 @@
         })
         return false
     }
+    $(function () {
+        $('#login-form').on('submit', function (e) {
+            e.preventDefault();
+            login();
+        });
+    });
 </script>
 </body>
 </html>

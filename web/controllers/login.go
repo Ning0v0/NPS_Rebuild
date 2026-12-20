@@ -24,6 +24,7 @@ func (self *LoginController) Prepare() {
 		rejectInsecureHTTP(&self.Controller)
 		return
 	}
+	self.Data["csp_nonce"] = GetCSPNonce(self.Ctx)
 }
 
 const (

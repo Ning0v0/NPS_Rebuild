@@ -68,7 +68,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-serverversion"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>v{{.data.version}}</strong>
                                 </div>
                             </div>
@@ -78,7 +78,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-bridgingmode"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.bridgeType}}</strong>
                                 </div>
                             </div>
@@ -88,7 +88,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-httpport"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.httpProxyPort}}</strong>
                                 </div>
                             </div>
@@ -98,7 +98,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-httpsport"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.httpsProxyPort}}</strong>
                                 </div>
                             </div>
@@ -108,7 +108,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-iprestriction"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong langtag="word-{{.data.ipLimit}}"></strong>
                                 </div>
                             </div>
@@ -118,7 +118,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-trafficdatapersistence"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.flowStoreInterval}}</strong>
                                 </div>
                             </div>
@@ -128,7 +128,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-loglevel"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.logLevel}}</strong>
                                 </div>
                             </div>
@@ -138,7 +138,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-p2pport"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.p2pPort}}</strong>
                                 </div>
                             </div>
@@ -148,7 +148,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-serveriP"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong>{{.data.serverIp}}</strong>
                                 </div>
                             </div>
@@ -178,7 +178,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-cpu"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_cpu"></strong>
                                 </div>
                             </div>
@@ -191,7 +191,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-memory"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_memory"></strong>
                                 </div>
                             </div>
@@ -204,7 +204,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-load"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_load"></strong>
                                 </div>
                             </div>
@@ -214,7 +214,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-tcpconnections_established"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_tcp"></strong>
                                 </div>
                             </div>
@@ -224,7 +224,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-udpconnections_established"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_udp"></strong>
                                 </div>
                             </div>
@@ -234,7 +234,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-outbandwidth"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_send"></strong>
                                 </div>
                             </div>
@@ -244,7 +244,7 @@
                                 <div class="col-sm-6">
                                     <strong langtag="word-inbandwidth"></strong>
                                 </div>
-                                <div class="col-sm-6 text-right">
+                                <div class="col-sm-6 text-end">
                                     <strong id="overview_recv"></strong>
                                 </div>
                             </div>
@@ -397,18 +397,18 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{.csp_nonce}}">
     function setProgressBarState(selector, pct) {
         var n = Number(pct);
         if (!isFinite(n) || n < 0) n = 0;
         if (n > 100) n = 100;
         var el = $(selector);
         el.width(n + "%");
-        el.removeClass("progress-bar-warning progress-bar-danger");
+        el.removeClass("progress-bar-warning bg-warning progress-bar-danger bg-danger");
         if (n >= 90) {
-            el.addClass("progress-bar-danger");
+            el.addClass("progress-bar-danger bg-danger");
         } else if (n >= 70) {
-            el.addClass("progress-bar-warning");
+            el.addClass("progress-bar-warning bg-warning");
         }
     }
 

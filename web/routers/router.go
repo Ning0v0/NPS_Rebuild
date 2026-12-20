@@ -44,10 +44,9 @@ func enforceHTTPSAndSecurityHeaders(ctx *beecontext.Context) {
 	ctx.Output.Header("X-Frame-Options", "SAMEORIGIN")
 	ctx.Output.Header("Referrer-Policy", "strict-origin-when-cross-origin")
 	ctx.Output.Header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-	// Note: 'unsafe-inline' remains on script-src/style-src because legacy Beego HTML templates
-	// use inline <script> blocks, inline event handlers (onclick/onsubmit), and Bootstrap Table
-	// column formatters; all user-controlled fields are strictly HTML-escaped and CSRF-protected.
-	ctx.Output.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+	nonce := controllers.GenerateCSPNonce()
+	ctx.Input.SetData(controllers.CSPNonceContextKey, nonce)
+	ctx.Output.Header("Content-Security-Policy", controllers.BuildCSPHeader(nonce))
 }
 
 func Init() {

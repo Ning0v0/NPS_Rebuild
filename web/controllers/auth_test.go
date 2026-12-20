@@ -839,15 +839,21 @@ web_password = adminpass
 		t.Fatalf("secret password with '&' was corrupted: %q", gotTask.Password)
 	}
 
-	// 4. Login & Register pages must load popper.min.js for Bootstrap 4 dropdowns,
-	//    and Remark containing '&' must not double-escape on edit page.
+	// 4. Login & Register pages must load bootstrap.bundle.min.js for Bootstrap 5 dropdowns
+	//    (not legacy popper.min.js), and Remark containing '&' must not double-escape on edit page.
 	loginPage := doReq(http.MethodGet, "/login/index", nil, nil, nil)
-	if !strings.Contains(loginPage.Body.String(), "popper.min.js") {
-		t.Fatal("login page missing popper.min.js required by Bootstrap 4 language dropdown")
+	if !strings.Contains(loginPage.Body.String(), "bootstrap.bundle.min.js") || strings.Contains(loginPage.Body.String(), "popper.min.js") {
+		t.Fatal("login page must load bootstrap.bundle.min.js and not legacy popper.min.js")
+	}
+	if !strings.Contains(loginPage.Body.String(), `data-bs-toggle="dropdown"`) {
+		t.Fatal("login page missing Bootstrap 5 data-bs-toggle=\"dropdown\"")
 	}
 	regPage := doReq(http.MethodGet, "/login/register", nil, nil, nil)
-	if !strings.Contains(regPage.Body.String(), "popper.min.js") {
-		t.Fatal("register page missing popper.min.js required by Bootstrap 4 language dropdown")
+	if !strings.Contains(regPage.Body.String(), "bootstrap.bundle.min.js") || strings.Contains(regPage.Body.String(), "popper.min.js") {
+		t.Fatal("register page must load bootstrap.bundle.min.js and not legacy popper.min.js")
+	}
+	if !strings.Contains(regPage.Body.String(), `data-bs-toggle="dropdown"`) {
+		t.Fatal("register page missing Bootstrap 5 data-bs-toggle=\"dropdown\"")
 	}
 	_ = doReq(http.MethodPost, "/client/edit", url.Values{
 		"id":     {strconv.Itoa(addedClient.Id)},
@@ -1728,5 +1734,131 @@ auth_crypt_key = customgcmkey123456789012
 	}, adminCookies, adminCSRF)
 	if !strings.Contains(shortCliAdd.Body.String(), "at least 6") {
 		t.Fatalf("expected /client/add to reject <6 char web_password, got %s", shortCliAdd.Body.String())
+	}
+}
+
+func TestHardenedCSPNonceAndBootstrap5Templates(t *testing.T) {
+	setupTestWebApp(t, `
+appname = nps
+runmode = dev
+web_username = admin
+web_password = adminpass
+allow_user_register = true
+allow_user_login = true
+allow_local_proxy = true
+allow_multi_ip = true
+system_info_display = true
+`)
+	db := file.GetDb()
+	cli := &file.Client{Id: 77, VerifyKey: "vkey-csp-77", Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
+	if err := db.NewClient(cli); err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = db.DelClient(cli.Id) }()
+	tun := &file.Tunnel{Id: 78, Mode: "tcp", Port: 26078, Status: true, Client: cli, Target: &file.Target{TargetStr: "127.0.0.1:80"}, Flow: &file.Flow{}}
+	if err := db.NewTask(tun); err != nil {
+		t.Fatalf("NewTask: %v", err)
+	}
+	defer func() { _ = db.DelTask(tun.Id) }()
+	h := &file.Host{Id: 79, Host: "csp.example.com", Scheme: "all", Location: "/", Client: cli, Target: &file.Target{TargetStr: "127.0.0.1:80"}, Flow: &file.Flow{}}
+	if err := db.NewHost(h); err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+	defer func() { _ = db.DelHost(h.Id) }()
+
+	loginRR := doReq(http.MethodPost, "/login/verify", url.Values{"username": {"admin"}, "password": {"adminpass"}}, nil, nil)
+	if loginRR.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRR.Code)
+	}
+	cookies := loginRR.Result().Cookies()
+
+	scriptSrcRe := regexp.MustCompile(`script-src\s+([^;]+)`)
+	nonceValRe := regexp.MustCompile(`^'self'\s+'nonce-([A-Za-z0-9_-]{16,})'$`)
+	scriptTagRe := regexp.MustCompile(`(?is)<script\b([^>]*)>`)
+	inlineHandlerRe := regexp.MustCompile(`(?i)\b(onclick|onsubmit|onchange|onload)\s*=|javascript:|\bdata-toggle\s*=|popper\.min\.js`)
+	staticRefRe := regexp.MustCompile(`(?i)(?:src|href)="(/static/[^"?#]+)"`)
+
+	// Uniqueness check across two requests
+	r1 := doReq(http.MethodGet, "/login/index", nil, nil, nil)
+	r2 := doReq(http.MethodGet, "/login/index", nil, nil, nil)
+	m1 := scriptSrcRe.FindStringSubmatch(r1.Header().Get("Content-Security-Policy"))
+	m2 := scriptSrcRe.FindStringSubmatch(r2.Header().Get("Content-Security-Policy"))
+	if len(m1) < 2 || len(m2) < 2 {
+		t.Fatalf("missing script-src in CSP header: %q / %q", r1.Header().Get("Content-Security-Policy"), r2.Header().Get("Content-Security-Policy"))
+	}
+	n1 := nonceValRe.FindStringSubmatch(strings.TrimSpace(m1[1]))
+	n2 := nonceValRe.FindStringSubmatch(strings.TrimSpace(m2[1]))
+	if len(n1) < 2 || len(n2) < 2 {
+		t.Fatalf("script-src did not match strict nonce policy: %q / %q", m1[1], m2[1])
+	}
+	if n1[1] == n2[1] {
+		t.Fatalf("expected unique CSP nonce per request, got identical %q", n1[1])
+	}
+
+	paths := []string{
+		"/login/index",
+		"/login/register",
+		"/index/index",
+		"/client/list",
+		"/client/add",
+		"/client/edit?id=77",
+		"/index/tcp",
+		"/index/hostlist",
+		"/index/add",
+		"/index/edit?id=78",
+		"/index/addhost",
+		"/index/edithost?id=79",
+		"/index/changepassword",
+		"/index/help",
+	}
+
+	staticRoot := filepath.Clean(filepath.Join("..", "static"))
+	for _, p := range paths {
+		var c []*http.Cookie
+		if !strings.HasPrefix(p, "/login/") {
+			c = cookies
+		}
+		rr := doReq(http.MethodGet, p, nil, c, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s returned status %d", p, rr.Code)
+		}
+		csp := rr.Header().Get("Content-Security-Policy")
+		sm := scriptSrcRe.FindStringSubmatch(csp)
+		if len(sm) < 2 {
+			t.Fatalf("%s missing script-src in CSP: %q", p, csp)
+		}
+		scriptSrc := strings.TrimSpace(sm[1])
+		if strings.Contains(scriptSrc, "unsafe-inline") {
+			t.Fatalf("%s script-src still allows unsafe-inline: %q", p, scriptSrc)
+		}
+		nm := nonceValRe.FindStringSubmatch(scriptSrc)
+		if len(nm) < 2 {
+			t.Fatalf("%s script-src does not match strict nonce format: %q", p, scriptSrc)
+		}
+		nonce := nm[1]
+
+		body := rr.Body.String()
+		if loc := inlineHandlerRe.FindString(body); loc != "" {
+			t.Fatalf("%s contains forbidden inline handler / legacy BS4 token: %q", p, loc)
+		}
+
+		for _, stm := range scriptTagRe.FindAllStringSubmatch(body, -1) {
+			attrs := stm[1]
+			if strings.Contains(strings.ToLower(attrs), "src=") {
+				continue
+			}
+			expectedAttr := `nonce="` + nonce + `"`
+			if !strings.Contains(attrs, expectedAttr) {
+				t.Fatalf("%s inline <script %s> missing matching %s", p, attrs, expectedAttr)
+			}
+		}
+
+		for _, sref := range staticRefRe.FindAllStringSubmatch(body, -1) {
+			rel := strings.TrimPrefix(sref[1], "/static/")
+			full := filepath.Join(staticRoot, filepath.FromSlash(rel))
+			if _, err := os.Stat(full); err != nil {
+				t.Fatalf("%s references missing static asset %s (%v)", p, sref[1], err)
+			}
+		}
 	}
 }

@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+    ignore:
+      # Pinned at v5.6.73 to avoid unaligned atomic.SwapInt64 panic in
+      # fecEncoder.encode on 32-bit architectures (386, arm, mipsle).
+      - dependency-name: "github.com/xtaci/kcp-go/v5"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
