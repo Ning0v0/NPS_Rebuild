@@ -36,7 +36,7 @@ jobs:
       - name: Install CGo/GUI headers for full-module checks
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev xorg-dev
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 
       - name: Build C SDK
         run: |
